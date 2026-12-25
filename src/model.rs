@@ -811,6 +811,42 @@ impl Project {
         self.track_of(id).map(|i| self.tracks[i].locked).unwrap_or(true)
     }
 
+    /// Clip `id` and its linked clips, each with the id of its track, to paste later.
+    pub fn copy_clip(&self, id: u64) -> Vec<(u64, Clip)> {
+        self.linked(id)
+            .into_iter()
+            .filter_map(|c| Some((self.tracks[self.track_of(c)?].id, self.clip(c)?.clone())))
+            .collect()
+    }
+
+    /// Puts copies of `clips` on the timeline, the earliest at `t` and the rest
+    /// as far from it as they were. Each goes on its own track when there is
+    /// room, else on the next one of its kind with room, else on a new track.
+    /// Copies stay linked to each other. Returns the new ids, in order.
+    pub fn paste_clips(&mut self, clips: &[(u64, Clip)], t: f64) -> Vec<u64> {
+        let clips: Vec<(u64, Clip)> = clips.iter().filter(|(_, c)| self.media(c.media).is_some()).cloned().collect();
+        let Some(s0) = clips.iter().map(|(_, c)| c.start).reduce(f64::min) else { return vec![] };
+        let link = clips.iter().any(|(_, c)| c.link.is_some()).then(|| self.new_id());
+        let mut ids = vec![];
+        for (tid, mut c) in clips {
+            c.id = self.new_id();
+            c.start = c.start - s0 + t.max(0.0);
+            c.link = c.link.and(link);
+            let from = self.tracks.iter().position(|x| x.id == tid);
+            let kind = match from {
+                Some(i) => self.tracks[i].kind,
+                None if self.media(c.media).is_some_and(|m| m.kind == MediaKind::Audio) => TrackKind::Audio,
+                None => TrackKind::Video,
+            };
+            let ti = self.free_track(kind, from.unwrap_or(0), c.start, c.end());
+            ids.push(c.id);
+            let track = &mut self.tracks[ti];
+            track.clips.push(c);
+            track.clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+        }
+        ids
+    }
+
     /// Deletes clip `id` with its linked clips, except those on locked tracks.
     pub fn delete_clip(&mut self, id: u64) {
         let ids: Vec<u64> = self.linked(id).into_iter().filter(|&c| !self.clip_locked(c)).collect();
@@ -852,6 +888,19 @@ impl Project {
                 self.split_clip(c, t, link);
             }
         }
+    }
+
+    /// Puts a copy of text `c` at `t` on the Text track. None when it is locked.
+    pub fn paste_text(&mut self, c: &TextItem, t: f64) -> Option<u64> {
+        if self.texts_locked {
+            return None;
+        }
+        let mut b = c.clone();
+        b.id = self.new_id();
+        b.start = t.max(0.0);
+        self.text_track = true;
+        self.texts.push(b);
+        Some(self.texts.last()?.id)
     }
 
     pub fn split_text(&mut self, i: usize, t: f64) {

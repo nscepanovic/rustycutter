@@ -325,6 +325,12 @@ pub fn set_page_text(words: &mut Vec<Word>, p: Page, text: &str) {
     words.splice(p.first..p.last, repl);
 }
 
+/// All of `words` moved by `d` seconds, never before 0.
+pub fn shift_all(words: &[Word], d: f64) -> Vec<Word> {
+    let d = d.max(-words.first().map(|w| w.start).unwrap_or(0.0));
+    words.iter().map(|w| Word { start: w.start + d, end: w.end + d, ..w.clone() }).collect()
+}
+
 /// Moves a page to `start..end` (first word start to last word end), stretching
 /// its words to fit.
 pub fn retime_page(words: &mut [Word], p: Page, start: f64, end: f64) {

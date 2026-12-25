@@ -553,7 +553,7 @@ impl App {
             }
             let hr = ui.interact(head, ui.id().with(("track_head", *row)), Sense::click());
             hr.on_hover_text(match row {
-                Row::Captions => "Captions. Right-click to add or delete tracks.",
+                Row::Captions => "Captions. Drag one to move it, Shift+drag to move all of them. Right-click to add or delete tracks.",
                 Row::Texts => "Texts. Right-click to add or delete tracks.",
                 Row::Track(_) => "Drag up or down to reorder. Right-click for more.",
             })
@@ -834,6 +834,11 @@ impl App {
                             self.sel = Sel::Text(self.project.texts[idx].id);
                             Drag::Text { idx, x0, zone, orig: self.project.texts[idx].clone() }
                         }
+                        Some(Hit::Caption(_, Zone::Body)) if ui.input(|i| i.modifiers.shift) => {
+                            self.sel = Sel::Captions;
+                            self.cap_tab = super::captions::CapTab::Caption;
+                            Drag::AllCaptions { x0, orig: self.project.captions.clone() }
+                        }
                         Some(Hit::Caption(i, zone)) => {
                             self.sel = Sel::Captions;
                             self.cap_tab = super::captions::CapTab::Caption;
@@ -1020,6 +1025,9 @@ impl App {
                 if *last <= p.captions.len() {
                     crate::captions::retime_page(&mut p.captions, pg, s, e);
                 }
+            }
+            Drag::AllCaptions { x0, orig } => {
+                self.project.captions = crate::captions::shift_all(orig, ((x - x0) / zoom) as f64);
             }
             Drag::Text { idx, x0, zone, orig } => {
                 let p = &mut self.project;
