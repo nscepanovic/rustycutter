@@ -51,9 +51,11 @@
 
 Requires macOS 15 or newer.
 
-Or install with Cargo: `brew install ffmpeg cmake && cargo install rustycutter`, then run `rustycutter`.
+Or install with Cargo: `brew install ffmpeg cmake && cargo install rustycutter`, then run `rustycutter`. Building needs Xcode 26 or its Command Line Tools.
 
 ## Build from source
+
+Needs Xcode 26 or its Command Line Tools (macOS 26 SDK). The app itself runs on macOS 15+.
 
 ```
 brew install ffmpeg cmake

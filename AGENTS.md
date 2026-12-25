@@ -39,7 +39,7 @@ Releases: bump `version` in Cargo.toml, move CHANGELOG `Unreleased` notes under 
 - Open source (MIT). No other product names, logos or assets in the app or repo.
 - Keep this project self-contained. No imports from outside this folder.
 - ffmpeg gotcha: always `apad=whole_dur=X`, a bare `apad` after `amix` never ends.
-- Needs macOS 15+ (`.cargo/config.toml` sets the deployment target, `build.rs` finds Swift libs for Command Line Tools).
+- Runs on macOS 15+, builds with the macOS 26 SDK (Xcode 26; CI uses macos-26). (`.cargo/config.toml` sets the deployment target, `build.rs` finds Swift libs for Command Line Tools).
 - ffmpeg avfoundation screen capture is broken on macOS 26 (bad timestamps); screen always goes through ScreenCaptureKit.
 - ffmpeg avfoundation gets no frames from some cameras (DJI Osmo Pocket 3), so the camera uses AVFoundation directly.
 - `AVCaptureSession.stopRunning` waits on the main thread: call it from the main thread (the app does), never from a worker.
