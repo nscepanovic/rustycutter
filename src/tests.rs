@@ -677,3 +677,63 @@ fn overlay_blends_with_the_track_below_around_its_start_and_end() {
     assert!(frame("4.0").2 > all / 2, "blend at the clip end: {:?}", frame("4.0"));
     assert!(frame("4.7").0 > all / 2, "red only after");
 }
+
+#[test]
+fn copied_clips_paste_at_the_playhead_with_their_sound() {
+    let (mut p, clip, _) = editing_project();
+    let ti = p.track_of(clip).unwrap();
+    p.tracks[ti].clips[0].volume = 0.5;
+    let copy = p.copy_clip(clip);
+    assert_eq!(copy.len(), 2, "the picture and its sound");
+
+    // Room on the same tracks: they go there, linked to each other only.
+    let ids = p.paste_clips(&copy, 12.0);
+    assert_eq!(ids.len(), 2);
+    assert_eq!(kinds(&p), [(TrackKind::Video, 2), (TrackKind::Audio, 2), (TrackKind::Audio, 1)]);
+    let v = p.clip(ids[0]).unwrap();
+    assert_eq!((v.start, v.volume, p.track_of(v.id)), (12.0, 0.5, Some(ti)));
+    let mut l = p.linked(ids[0]);
+    l.sort();
+    let mut want = ids.clone();
+    want.sort();
+    assert_eq!(l, want, "the copies are linked together, not to the original");
+    assert_eq!(p.linked(clip).len(), 2);
+    assert!(p.clip(ids[1]).is_some_and(|s| s.start == 12.0));
+
+    // No room: new tracks, nothing moved or covered.
+    let ids = p.paste_clips(&copy, 5.0);
+    assert_eq!(kinds(&p), [(TrackKind::Video, 2), (TrackKind::Video, 1), (TrackKind::Audio, 2), (TrackKind::Audio, 1), (TrackKind::Audio, 1)]);
+    assert!(ids.iter().all(|&id| p.clip(id).is_some_and(|c| c.start == 5.0)));
+
+    // A locked track is skipped.
+    let mut q = p.clone();
+    q.tracks[ti].locked = true;
+    let ids = q.paste_clips(&copy, 30.0);
+    assert_ne!(q.track_of(ids[0]), Some(ti));
+
+    // A text pastes at the playhead with its look; not onto a locked Text track.
+    let t = TextItem { id: 99, text: "Hi".into(), start: 1.0, duration: 2.0, size: 80.0, color: [255, 0, 0], background: true, x: 0.3, y: 0.4 };
+    let id = p.paste_text(&t, 7.0).unwrap();
+    let c = p.texts.iter().find(|c| c.id == id).unwrap();
+    assert_eq!((c.start, c.duration, c.text.as_str(), c.color, c.x), (7.0, 2.0, "Hi", [255, 0, 0], 0.3));
+    assert!(p.text_track);
+    p.texts_locked = true;
+    assert_eq!(p.paste_text(&t, 9.0), None);
+
+    // Its media is gone: nothing to paste.
+    p.remove_media(copy[0].1.media);
+    assert!(p.paste_clips(&copy, 40.0).is_empty());
+}
+
+#[test]
+fn all_captions_move_together_and_not_before_zero() {
+    let w = |s: f64, e: f64, t: &str, brk: bool| Word { start: s, end: e, text: t.into(), brk };
+    let words = vec![w(1.0, 1.5, "I", true), w(1.5, 2.0, "za", false), w(5.0, 6.0, "mene", true)];
+    let moved = crate::captions::shift_all(&words, 0.4);
+    let times: Vec<(f64, f64)> = moved.iter().map(|w| (w.start, w.end)).collect();
+    assert_eq!(times, [(1.4, 1.9), (1.9, 2.4), (5.4, 6.4)]);
+    assert_eq!(moved.iter().map(|w| (w.text.as_str(), w.brk)).collect::<Vec<_>>(), [("I", true), ("za", false), ("mene", true)]);
+    let back = crate::captions::shift_all(&words, -3.0);
+    assert_eq!((back[0].start, back[2].start), (0.0, 4.0), "stops at the start of the timeline");
+    assert!(crate::captions::shift_all(&[], 1.0).is_empty());
+}

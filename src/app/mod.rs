@@ -51,6 +51,14 @@ enum Sel {
     Text(u64),
 }
 
+/// What Cmd+C copied.
+enum Copied {
+    None,
+    /// Clips with their linked clips, each with its track id.
+    Clips(Vec<(u64, Clip)>),
+    Text(TextItem),
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Zone {
     Body,
@@ -66,6 +74,8 @@ enum Drag {
     Text { idx: usize, x0: f32, zone: Zone, orig: TextItem },
     /// Caption page `first..last`, its times when the drag began, and how far it may go.
     Caption { first: usize, last: usize, x0: f32, zone: Zone, s0: f64, e0: f64, lo: f64, hi: f64 },
+    /// Every caption, with Shift held, as they were when the drag began.
+    AllCaptions { x0: f32, orig: Vec<Word> },
     /// The timeline scrollbar thumb.
     Scroll { x0: f32, s0: f32 },
     /// A track header, now at this index in the project's tracks.
@@ -119,6 +129,7 @@ pub struct App {
     gesture: bool,
     history_op: bool,
     sel: Sel,
+    clipboard: Copied,
     playhead: f64,
     zoom: f32,
     thumbs: HashMap<u64, TextureHandle>,
@@ -203,6 +214,7 @@ impl App {
             gesture: false,
             history_op: false,
             sel: Sel::None,
+            clipboard: Copied::None,
             playhead: 0.0,
             zoom: 60.0,
             thumbs: HashMap::new(),
@@ -397,6 +409,39 @@ impl App {
         self.sel = Sel::None;
     }
 
+    fn copy_selected(&mut self) {
+        self.clipboard = match self.sel {
+            Sel::Clip(id) => Copied::Clips(self.project.copy_clip(id)),
+            Sel::Text(id) => match self.project.texts.iter().find(|c| c.id == id) {
+                Some(c) => Copied::Text(c.clone()),
+                None => return,
+            },
+            _ => return self.say("Select a clip or a text to copy."),
+        };
+        self.say("Copied. Cmd+V puts it at the playhead.");
+    }
+
+    fn paste(&mut self) {
+        match &self.clipboard {
+            Copied::None => return,
+            Copied::Clips(clips) => {
+                let ids = self.project.paste_clips(clips, self.playhead);
+                let pick = match self.sel {
+                    Sel::Clip(id) => clips.iter().position(|(_, c)| c.id == id),
+                    _ => None,
+                };
+                if let Some(&id) = ids.get(pick.unwrap_or(0)) {
+                    self.sel = Sel::Clip(id);
+                }
+            }
+            Copied::Text(c) => match self.project.paste_text(c, self.playhead) {
+                Some(id) => self.sel = Sel::Text(id),
+                None => self.say("The Text track is locked."),
+            },
+        }
+        self.scrub_dirty = true;
+    }
+
     /// Cuts the selected clip (with its linked clips), text or caption at the playhead.
     fn split(&mut self) {
         let t = self.playhead;
@@ -461,6 +506,7 @@ impl App {
         self.saved = Project::default();
         self.dir = None;
         self.undo.clear();
+        self.clipboard = Copied::None;
         self.redo.clear();
         self.thumbs.clear();
         self.strips.clear();
@@ -620,6 +666,20 @@ impl App {
     fn shortcuts(&mut self, ctx: &egui::Context) {
         if ctx.wants_keyboard_input() {
             return;
+        }
+        let (copy, paste) = ctx.input(|i| {
+            let cmd = i.modifiers.command;
+            // On macOS egui turns Cmd+C and Cmd+V into copy and paste events.
+            (
+                i.events.iter().any(|e| matches!(e, egui::Event::Copy)) || (cmd && i.key_pressed(Key::C)),
+                i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))) || (cmd && i.key_pressed(Key::V)),
+            )
+        });
+        if copy {
+            self.copy_selected();
+        }
+        if paste {
+            self.paste();
         }
         let (space, del, s, z, shz, y, home, left, right, shift, save, split_all) = ctx.input(|i| {
             let cmd = i.modifiers.command;
