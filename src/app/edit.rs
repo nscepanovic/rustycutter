@@ -215,6 +215,8 @@ impl App {
                         ui.add(egui::Slider::new(&mut c.fade_out, 0.0..=5.0).text("Fade out s"));
                         if kind == TrackKind::Video {
                             ui.separator();
+                            transition_picker(ui, &mut c);
+                            ui.separator();
                             ui.label("Filter");
                             ui.horizontal_wrapped(|ui| {
                                 for (name, b, ct, s) in [
@@ -244,6 +246,10 @@ impl App {
                                 .clicked();
                         }
                     });
+                    let dur = c.duration();
+                    if let Some(t) = c.transition.as_mut() {
+                        t.duration = t.duration.min(dur);
+                    }
                     c.fade_in = c.fade_in.min(c.duration());
                     c.fade_out = c.fade_out.min(c.duration());
                     let speed_changed = c.speed != c0.speed;
@@ -638,6 +644,14 @@ impl App {
                                 lp.rect_filled(r, 4, Color32::from_black_alpha(160));
                             }
                             lp.with_clip_rect(vis).text(Pos2::new(r.left() + 5.0, r.bottom() - 3.0), Align2::LEFT_BOTTOM, name, FontId::proportional(11.0), Color32::WHITE);
+                            let d = c.transition_len();
+                            if d > 0.0 {
+                                // The transition: a light band over its seconds with a diagonal.
+                                let tr = Rect::from_min_max(r.left_top(), Pos2::new(x_of(c.start + d).max(r.left() + 6.0), r.bottom()));
+                                let lv = lp.with_clip_rect(vis);
+                                lv.rect_filled(tr, 4, Color32::from_white_alpha(60));
+                                lv.line_segment([tr.left_bottom(), tr.right_top()], Stroke::new(1.5_f32, Color32::WHITE));
+                            }
                             lp.rect_stroke(r, 4, Stroke::new(1.5_f32, C_VIDEO), StrokeKind::Inside);
                         } else {
                             lp.rect_filled(r, 4, C_AUDIO.gamma_multiply(dim * 0.85));
@@ -1320,4 +1334,34 @@ fn fit_frac(p: &Project, id: u64, ratio: f32) -> f32 {
             crate::model::fit(ar, ratio, 1.0).0 / ratio
         })
         .unwrap_or(1.0)
+}
+
+/// "Transition in" for a video clip: none, or one of the ffmpeg transitions by group, and its length.
+fn transition_picker(ui: &mut egui::Ui, c: &mut Clip) {
+    ui.horizontal(|ui| {
+        ui.label("Transition in");
+        if let Some(t) = &c.transition {
+            ui.weak(crate::model::transition_label(&t.kind));
+            if ui.small_button("Remove").clicked() {
+                c.transition = None;
+            }
+        }
+    });
+    if let Some(t) = c.transition.as_mut() {
+        ui.add(egui::Slider::new(&mut t.duration, 0.2..=3.0).text("Length s"));
+    }
+    ui.weak("Plays over the start of this clip, from the clip before it on the track.");
+    for group in ["Dissolve", "Iris", "Motion", "Wipe"] {
+        egui::CollapsingHeader::new(group).id_salt(("transition", group)).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (kind, label, _) in crate::model::TRANSITIONS.iter().filter(|t| t.2 == group) {
+                    let on = c.transition.as_ref().is_some_and(|t| t.kind == *kind);
+                    if ui.selectable_label(on, *label).clicked() {
+                        let duration = c.transition.as_ref().map(|t| t.duration).unwrap_or(1.0).min(c.duration());
+                        c.transition = Some(crate::model::Transition { kind: kind.to_string(), duration });
+                    }
+                }
+            });
+        });
+    }
 }

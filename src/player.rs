@@ -158,6 +158,18 @@ fn decoder(c: &Clip, m: &MediaItem, cw: u32, ch: u32, offset: f64) -> Option<Chi
         .ok()
 }
 
+fn piece_decoder(pc: &graph::Piece, tail: &str) -> Option<Child> {
+    Command::new("ffmpeg")
+        .args(["-v", "error", "-nostdin"])
+        .args(pc.inputs.concat())
+        .args(["-filter_complex", &format!("{}{tail}[o]", pc.filter), "-map", "[o]"])
+        .args(["-an", "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()
+}
+
 /// Frames of one video track from `t0` on, at each clip's own size and place
 /// in a w x h frame. Gaps send an empty frame.
 fn track_thread(p: Project, ti: usize, t0: f64, w: u32, h: u32, tx: SyncSender<VFrame>, stop: Arc<AtomicBool>) {
@@ -171,7 +183,36 @@ fn track_thread(p: Project, ti: usize, t0: f64, w: u32, h: u32, tx: SyncSender<V
         if m.kind == MediaKind::Audio {
             continue;
         }
-        let o = (t0 - c.start).max(0.0);
+        let mut o = (t0 - c.start).max(0.0);
+        // The transition, as whole frames, then the rest of the clip.
+        if let Some(pc) = graph::transition_piece(&p, &p.tracks[ti], &c, w, h, 0).filter(|pc| o < pc.duration) {
+            let Some(mut child) = piece_decoder(&pc, "") else { return };
+            let mut out = child.stdout.take().unwrap();
+            let mut k = 0u64;
+            loop {
+                let mut buf = vec![0u8; (w * h * 4) as usize];
+                if out.read_exact(&mut buf).is_err() {
+                    break;
+                }
+                let t = c.start + k as f64 / FPS;
+                k += 1;
+                if t < t0 - 0.5 / FPS {
+                    continue;
+                }
+                if !send(&tx, VFrame { t, w, h, x: 0, y: 0, rgba: buf }, &stop) {
+                    kill(child);
+                    return;
+                }
+            }
+            kill(child);
+            o = pc.duration;
+        }
+        if c.duration() - o < 1.0 / FPS {
+            if !send(&tx, hidden(c.end()), &stop) {
+                return;
+            }
+            continue;
+        }
         let (cw, ch, x, y) = c.place(m, w, h);
         let Some(mut child) = decoder(&c, m, cw, ch, o) else { return };
         let mut out = child.stdout.take().unwrap();
@@ -307,8 +348,15 @@ pub fn frame_at(p: &Project, ti: usize, t: f64, w: u32, h: u32) -> Option<VFrame
     if m.kind == MediaKind::Audio {
         return None;
     }
-    let (cw, ch, x, y) = c.place(m, w, h);
     let o = t - c.start;
+    if let Some(pc) = graph::transition_piece(p, track, c, w, h, 0).filter(|pc| o < pc.duration) {
+        let mut child = piece_decoder(&pc, &format!(",trim=start={},setpts=PTS-STARTPTS", graph::f(o)))?;
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        let ok = child.stdout.as_mut()?.read_exact(&mut rgba).is_ok();
+        kill(child);
+        return ok.then_some(VFrame { t, w, h, x: 0, y: 0, rgba });
+    }
+    let (cw, ch, x, y) = c.place(m, w, h);
     let rgba = decode_frame(&graph::clip_input(c, m, o), &graph::video_chain(c, m, cw, ch, o), cw, ch)?;
     Some(VFrame { t, w: cw, h: ch, x, y, rgba })
 }

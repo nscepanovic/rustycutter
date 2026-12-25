@@ -73,6 +73,85 @@ pub struct Clip {
     /// Clips with the same link move, trim, split and delete together
     /// (a video and its sound).
     pub link: Option<u64>,
+    /// How the picture comes in from the clip before it on the track.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<Transition>,
+}
+
+/// A transition into a clip, played over its first `duration` seconds. The
+/// clip before it on the same track runs on under it (its media past the cut,
+/// or its last frame held); with no clip before, it comes in over the tracks below.
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
+pub struct Transition {
+    /// ffmpeg xfade name, one of `TRANSITIONS`.
+    pub kind: String,
+    pub duration: f64,
+}
+
+/// Transitions offered: (ffmpeg xfade name, label, group).
+pub const TRANSITIONS: &[(&str, &str, &str)] = &[
+    ("fade", "Cross Dissolve", "Dissolve"),
+    ("dissolve", "Noise Dissolve", "Dissolve"),
+    ("fadeblack", "Dip to Black", "Dissolve"),
+    ("fadewhite", "Dip to White", "Dissolve"),
+    ("fadegrays", "Gray Dissolve", "Dissolve"),
+    ("hblur", "Blur Dissolve", "Dissolve"),
+    ("fadefast", "Fast Dissolve", "Dissolve"),
+    ("fadeslow", "Slow Dissolve", "Dissolve"),
+    ("distance", "Distance", "Dissolve"),
+    ("pixelize", "Pixelize", "Dissolve"),
+    ("circleopen", "Circle Open", "Iris"),
+    ("circleclose", "Circle Close", "Iris"),
+    ("circlecrop", "Circle Crop", "Iris"),
+    ("rectcrop", "Square Crop", "Iris"),
+    ("vertopen", "Barn Door Open", "Iris"),
+    ("vertclose", "Barn Door Close", "Iris"),
+    ("horzopen", "Split Open", "Iris"),
+    ("horzclose", "Split Close", "Iris"),
+    ("slideleft", "Slide Left", "Motion"),
+    ("slideright", "Slide Right", "Motion"),
+    ("slideup", "Slide Up", "Motion"),
+    ("slidedown", "Slide Down", "Motion"),
+    ("coverleft", "Cover Left", "Motion"),
+    ("coverright", "Cover Right", "Motion"),
+    ("coverup", "Cover Up", "Motion"),
+    ("coverdown", "Cover Down", "Motion"),
+    ("revealleft", "Reveal Left", "Motion"),
+    ("revealright", "Reveal Right", "Motion"),
+    ("revealup", "Reveal Up", "Motion"),
+    ("revealdown", "Reveal Down", "Motion"),
+    ("squeezeh", "Squeeze Horizontal", "Motion"),
+    ("squeezev", "Squeeze Vertical", "Motion"),
+    ("zoomin", "Zoom In", "Motion"),
+    ("wipeleft", "Wipe Left", "Wipe"),
+    ("wiperight", "Wipe Right", "Wipe"),
+    ("wipeup", "Wipe Up", "Wipe"),
+    ("wipedown", "Wipe Down", "Wipe"),
+    ("smoothleft", "Soft Wipe Left", "Wipe"),
+    ("smoothright", "Soft Wipe Right", "Wipe"),
+    ("smoothup", "Soft Wipe Up", "Wipe"),
+    ("smoothdown", "Soft Wipe Down", "Wipe"),
+    ("wipetl", "Corner Wipe ↖", "Wipe"),
+    ("wipetr", "Corner Wipe ↗", "Wipe"),
+    ("wipebl", "Corner Wipe ↙", "Wipe"),
+    ("wipebr", "Corner Wipe ↘", "Wipe"),
+    ("diagtl", "Diagonal ↖", "Wipe"),
+    ("diagtr", "Diagonal ↗", "Wipe"),
+    ("diagbl", "Diagonal ↙", "Wipe"),
+    ("diagbr", "Diagonal ↘", "Wipe"),
+    ("radial", "Clock Wipe", "Wipe"),
+    ("hlslice", "Slices Left", "Wipe"),
+    ("hrslice", "Slices Right", "Wipe"),
+    ("vuslice", "Slices Up", "Wipe"),
+    ("vdslice", "Slices Down", "Wipe"),
+    ("hlwind", "Wind Left", "Wipe"),
+    ("hrwind", "Wind Right", "Wipe"),
+    ("vuwind", "Wind Up", "Wipe"),
+    ("vdwind", "Wind Down", "Wipe"),
+];
+
+pub fn transition_label(kind: &str) -> &'static str {
+    TRANSITIONS.iter().find(|t| t.0 == kind).map(|t| t.1).unwrap_or("Transition")
 }
 
 impl Clip {
@@ -94,12 +173,18 @@ impl Clip {
             y: 0.5,
             scale: 1.0,
             link: None,
+            transition: None,
         }
     }
 
     /// Length on the timeline.
     pub fn duration(&self) -> f64 {
         (self.src_out - self.src_in) / self.speed
+    }
+
+    /// Seconds the transition into this clip lasts (0 without one).
+    pub fn transition_len(&self) -> f64 {
+        self.transition.as_ref().map(|t| t.duration.clamp(0.0, self.duration())).unwrap_or(0.0)
     }
 
     pub fn end(&self) -> f64 {
@@ -164,6 +249,11 @@ impl Track {
     /// The clip showing at `t`, the later one if two overlap.
     pub fn clip_at(&self, t: f64) -> Option<&Clip> {
         self.clips.iter().rev().find(|c| t >= c.start && t < c.end())
+    }
+
+    /// The clip that ends where clip `c` starts (within a frame), if any.
+    pub fn clip_before(&self, c: &Clip) -> Option<&Clip> {
+        self.clips.iter().find(|x| x.id != c.id && x.start < c.start && (x.end() - c.start).abs() < 1.0 / FPS)
     }
 }
 
@@ -625,6 +715,7 @@ impl Project {
         b.src_in = sp;
         b.start = t;
         b.fade_in = 0.0;
+        b.transition = None;
         b.link = link;
         let a = &mut self.tracks[ti].clips[i];
         a.src_out = sp;

@@ -4,6 +4,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- Transitions between video clips: 58 dissolves, iris shapes, slides and wipes, with their length. They play over the start of a clip and keep the timeline length.
+
 ## [0.1.0] - 2026-12-25
 
 First public release.

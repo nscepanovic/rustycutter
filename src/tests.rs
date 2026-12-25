@@ -388,3 +388,111 @@ fn projects_save_load_and_move_from_the_old_name() {
     assert_eq!(back.linked(clip).len(), 2);
     let _ = std::fs::remove_dir_all(&home);
 }
+
+// ---------- transitions ----------
+
+fn wipe(d: f64) -> Option<Transition> {
+    Some(Transition { kind: "wipeleft".into(), duration: d })
+}
+
+#[test]
+fn transitions_stay_on_the_left_half_and_old_projects_load() {
+    let (mut p, v, _) = editing_project();
+    let ti = p.track_of(v).unwrap();
+    p.tracks[ti].clips[0].transition = wipe(1.0);
+    let right = p.split_clip(v, 2.0, None).unwrap();
+    assert_eq!(p.clip(v).unwrap().transition, wipe(1.0));
+    assert_eq!(p.clip(right).unwrap().transition, None);
+    // The right half starts where the left ends.
+    let t = &p.tracks[ti];
+    assert_eq!(t.clip_before(p.clip(right).unwrap()).map(|c| c.id), Some(v));
+    assert!(t.clip_before(p.clip(v).unwrap()).is_none());
+    // Length never runs past the clip.
+    let mut c = Clip::new(1, 1, 0.0, 0.5);
+    c.transition = wipe(2.0);
+    assert!((c.transition_len() - 0.5).abs() < 1e-9);
+    // Saved without a transition field, loads as none; saved with none, writes no field.
+    let json = serde_json::to_string(&Clip::new(1, 1, 0.0, 1.0)).unwrap();
+    assert!(!json.contains("transition"));
+    let back: Clip = serde_json::from_str(&json).unwrap();
+    assert_eq!(back.transition, None);
+    for (kind, _, group) in TRANSITIONS {
+        assert!(["Dissolve", "Iris", "Motion", "Wipe"].contains(group), "{kind}");
+    }
+}
+
+/// Red then blue, blue wiping in over 1 s. The red media ends at the cut, so its last frame is held.
+#[test]
+fn transition_shows_both_clips_in_preview_and_export() {
+    let dir = std::env::temp_dir().join("rustycutter-test-transition");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut p = Project::default();
+    for (n, color) in [("red.mp4", "red"), ("blue.mp4", "blue")] {
+        let f = dir.join(n);
+        ff(&["-f", "lavfi", "-i", &format!("color=c={color}:s=320x180:r=30:d=2"), &f.to_string_lossy()]);
+        let id = p.new_id();
+        p.media.push(media::probe(&f, id).unwrap());
+    }
+    let (red, blue) = (p.media[0].id, p.media[1].id);
+    let v1 = p.add_track(TrackKind::Video);
+    let a = Clip::new(p.new_id(), red, 0.0, 2.0);
+    let mut b = Clip::new(p.new_id(), blue, 2.0, 2.0);
+    b.transition = wipe(1.0);
+    p.tracks[v1].clips = vec![a, b];
+    assert!((p.duration() - 4.0).abs() < 1e-9, "a transition keeps the timeline length");
+
+    // (red, blue) pixel counts in an RGBA or RGB frame.
+    let count = |px: &[u8], n: usize| {
+        let red = px.chunks_exact(n).filter(|c| c[0] > 200 && c[2] < 60).count();
+        let blue = px.chunks_exact(n).filter(|c| c[2] > 200 && c[0] < 60).count();
+        (red, blue)
+    };
+    let (w, h) = p.aspect.size(180);
+    let at = |t: f64| {
+        let fr = crate::player::frame_at(&p, 0, t, w, h).unwrap();
+        assert_eq!(fr.rgba.len(), (fr.w * fr.h * 4) as usize);
+        count(&fr.rgba, 4)
+    };
+    let (r, b) = at(2.5);
+    assert!(r > 1000 && b > 1000, "preview mid transition: red {r} blue {b}");
+    assert_eq!(at(3.5).0, 0, "preview after the transition is all blue");
+    // Every offered transition renders.
+    for (kind, ..) in TRANSITIONS {
+        let mut q = p.clone();
+        q.tracks[v1].clips[1].transition = Some(Transition { kind: kind.to_string(), duration: 1.0 });
+        assert!(crate::player::frame_at(&q, 0, 2.5, w, h).is_some(), "{kind} does not render");
+    }
+
+    let file = dir.join("out.mp4");
+    let state = crate::export::start(p.clone(), 180, file.clone());
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        match &*state.lock().unwrap() {
+            crate::export::ExportState::Running(_) => continue,
+            crate::export::ExportState::Failed(e) => panic!("{e}"),
+            crate::export::ExportState::Done(_) => break,
+        }
+    }
+    assert!((media::probe(&file, 9).unwrap().duration - 4.0).abs() < 0.15);
+    let frame = |t: &str| {
+        let out = Command::new("ffmpeg")
+            .args(["-v", "error", "-ss", t, "-i"])
+            .arg(&file)
+            .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+            .output()
+            .unwrap();
+        count(&out.stdout, 3)
+    };
+    let (r, b) = frame("2.5");
+    assert!(r > 1000 && b > 1000, "export mid transition: red {r} blue {b}");
+    let (r, b) = frame("1.5");
+    assert!(r > 1000 && b == 0, "before the cut: red {r} blue {b}");
+    let (r, b) = frame("3.5");
+    assert!(r == 0 && b > 1000, "after the transition: red {r} blue {b}");
+
+    // Into the first clip, with nothing before it: it comes in over black.
+    p.tracks[v1].clips[0].transition = Some(Transition { kind: "fade".into(), duration: 1.0 });
+    let fr = crate::player::frame_at(&p, 0, 0.5, w, h).unwrap();
+    let half = fr.rgba.chunks_exact(4).filter(|c| c[3] > 60 && c[3] < 200).count();
+    assert!(half > 1000, "first clip fades in from transparent");
+}
