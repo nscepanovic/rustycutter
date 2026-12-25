@@ -416,7 +416,7 @@ impl App {
                     let fill = if resp.hovered() && self.rec.is_none() { Color32::from_rgb(248, 90, 90) } else { fill };
                     p.rect_filled(rect, 26, fill);
                     if self.rec.is_some() {
-                        p.rect_stroke(rect, 26, Stroke::new(1.5, theme::RED), StrokeKind::Inside);
+                        p.rect_stroke(rect, 26, Stroke::new(1.5_f32, theme::RED), StrokeKind::Inside);
                     }
                     p.text(rect.center(), Align2::CENTER_CENTER, label, FontId::proportional(16.0), Color32::WHITE);
                     if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -514,7 +514,7 @@ impl App {
                     }
                     let hpos = resp.hover_pos();
                     let hover = hpos.map(|h| cr.expand(8.0).contains(h)).unwrap_or(false);
-                    p.rect_stroke(cr, 0, Stroke::new(if hover { 2.0 } else { 1.0 }, if hover { theme::ACCENT } else { Color32::from_white_alpha(60) }), StrokeKind::Outside);
+                    p.rect_stroke(cr, 0, Stroke::new(if hover { 2.0 } else { 1.0_f32 }, if hover { theme::ACCENT } else { Color32::from_white_alpha(60) }), StrokeKind::Outside);
                     let editable = self.rec.is_none();
                     if hover && editable {
                         theme::corner_handles(&p, cr);
@@ -540,7 +540,7 @@ impl App {
                 }
 
                 if let Some(r) = &self.rec {
-                    p.rect_stroke(rect, 12, Stroke::new(3.0, theme::RED), StrokeKind::Outside);
+                    p.rect_stroke(rect, 12, Stroke::new(3.0_f32, theme::RED), StrokeKind::Outside);
                     let badge = Rect::from_min_size(rect.min + Vec2::new(14.0, 14.0), Vec2::new(110.0, 30.0));
                     p.rect_filled(badge, 15, Color32::from_black_alpha(170));
                     let blink = (r.started.elapsed().as_millis() / 600) % 2 == 0;

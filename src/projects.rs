@@ -26,9 +26,13 @@ pub fn root() -> PathBuf {
 /// The app was called Cutframe before: move its projects and speech models
 /// to the new folders once, and rename the project files.
 pub fn move_old_data() {
-    let home = PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()));
+    move_old_data_in(&PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into())));
+}
+
+pub fn move_old_data_in(home: &Path) {
+    let root = home.join("Movies/Rusty Cutter");
     let pairs = [
-        (home.join("Movies/Cutframe"), root()),
+        (home.join("Movies/Cutframe"), root.clone()),
         (home.join("Library/Application Support/Cutframe"), home.join("Library/Application Support/Rusty Cutter")),
     ];
     for (old, new) in pairs {
@@ -36,7 +40,7 @@ pub fn move_old_data() {
             let _ = std::fs::rename(&old, &new);
         }
     }
-    let Ok(rd) = std::fs::read_dir(root()) else { return };
+    let Ok(rd) = std::fs::read_dir(&root) else { return };
     for e in rd.flatten() {
         let old = e.path().join("project.cutframe");
         let new = e.path().join(FILE);

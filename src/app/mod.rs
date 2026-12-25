@@ -313,51 +313,13 @@ impl App {
         self.say("Unlinked. Picture and sound now move on their own.");
     }
 
-    /// First video on the timeline, the one the format follows.
     fn first_video(&self) -> Option<&MediaItem> {
-        self.project
-            .tracks
-            .iter()
-            .filter(|t| t.kind == TrackKind::Video)
-            .flat_map(|t| &t.clips)
-            .filter_map(|c| self.project.media(c.media))
-            .find(|m| m.kind == MediaKind::Video && m.width > 0 && m.height > 0)
+        self.project.first_video()
     }
 
-    /// Puts media on the timeline at `start`, on track `ti` when it has room,
-    /// else on the next free track of that kind. A video with sound gets its
-    /// sound linked on an audio track. Returns the clip id.
+    /// Puts media on the timeline, see `Project::place_media`, and selects it.
     fn place_media(&mut self, media_id: u64, start: f64, ti: Option<usize>) -> Option<u64> {
-        let m = self.project.media(media_id).cloned()?;
-        // The first video sets the format, so a wide screen gets no black bars.
-        if self.first_video().is_none() && m.kind == MediaKind::Video && m.width > 0 && m.height > 0 {
-            self.project.aspect = Aspect::of(m.width, m.height);
-        }
-        let kind = if m.kind == MediaKind::Audio { TrackKind::Audio } else { TrackKind::Video };
-        let p = &mut self.project;
-        let ti = ti.filter(|&i| p.tracks.get(i).map(|t| t.kind == kind).unwrap_or(false));
-        let from = ti.or_else(|| p.tracks.iter().position(|t| t.kind == kind)).unwrap_or(0);
-        let id = p.new_id();
-        let clip = Clip::new(id, m.id, start.max(0.0), m.duration);
-        let end = clip.end();
-        let k = p.free_track(kind, from, clip.start, end);
-        // Which video track it went to, to put its sound on the matching audio track.
-        let nth = p.tracks[..k].iter().filter(|t| t.kind == kind).count();
-        p.tracks[k].clips.push(clip);
-        if kind == TrackKind::Video && m.has_audio {
-            let link = p.new_id();
-            let aid = p.new_id();
-            let from = p.tracks.iter().enumerate().filter(|(_, t)| t.kind == TrackKind::Audio).nth(nth).map(|(i, _)| i);
-            let from = from.or_else(|| p.tracks.iter().position(|t| t.kind == TrackKind::Audio)).unwrap_or(p.tracks.len());
-            let mut a = p.tracks[k].clips.last().unwrap().clone();
-            a.id = aid;
-            a.link = Some(link);
-            let at = p.free_track(TrackKind::Audio, from, a.start, end);
-            p.tracks[at].clips.push(a);
-            if let Some(c) = p.clip_mut(id) {
-                c.link = Some(link);
-            }
-        }
+        let id = self.project.place_media(media_id, start, ti)?;
         self.sel = Sel::Clip(id);
         Some(id)
     }
@@ -390,19 +352,13 @@ impl App {
         self.sel = Sel::Text(id);
     }
 
-    /// True when clip `id` sits on a locked track.
     fn clip_locked(&self, id: u64) -> bool {
-        self.project.track_of(id).map(|i| self.project.tracks[i].locked).unwrap_or(true)
+        self.project.clip_locked(id)
     }
 
     fn delete_selected(&mut self) {
         match self.sel {
-            Sel::Clip(id) => {
-                let ids: Vec<u64> = self.project.linked(id).into_iter().filter(|&c| !self.clip_locked(c)).collect();
-                for t in &mut self.project.tracks {
-                    t.clips.retain(|c| !ids.contains(&c.id));
-                }
-            }
+            Sel::Clip(id) => self.project.delete_clip(id),
             Sel::Text(id) if !self.project.texts_locked => self.project.texts.retain(|c| c.id != id),
             Sel::Media(id) => {
                 self.project.remove_media(id);
@@ -414,100 +370,23 @@ impl App {
         self.sel = Sel::None;
     }
 
-    /// Cuts clip `id` at `t`. The right half gets `link` as its link. Returns the new clip id.
-    fn split_clip(&mut self, id: u64, t: f64, link: Option<u64>) -> Option<u64> {
-        let ti = self.project.track_of(id)?;
-        let i = self.project.tracks[ti].clips.iter().position(|c| c.id == id)?;
-        let c = self.project.tracks[ti].clips[i].clone();
-        if t <= c.start + 0.05 || t >= c.end() - 0.05 {
-            return None;
-        }
-        let sp = c.src_in + (t - c.start) * c.speed;
-        let mut b = c.clone();
-        b.id = self.project.new_id();
-        b.src_in = sp;
-        b.start = t;
-        b.fade_in = 0.0;
-        b.link = link;
-        let a = &mut self.project.tracks[ti].clips[i];
-        a.src_out = sp;
-        a.fade_out = 0.0;
-        self.project.tracks[ti].clips.insert(i + 1, b.clone());
-        Some(b.id)
-    }
-
-    fn split_text(&mut self, i: usize, t: f64) {
-        let c = self.project.texts[i].clone();
-        if t <= c.start + 0.05 || t >= c.end() - 0.05 {
-            return;
-        }
-        let mut b = c.clone();
-        b.id = self.project.new_id();
-        b.start = t;
-        b.duration = c.end() - t;
-        self.project.texts[i].duration = t - c.start;
-        self.project.texts.insert(i + 1, b);
-    }
-
-    /// Starts a new caption at the first word from `t`, if that is inside one.
-    fn split_captions(&mut self, t: f64) {
-        let w = &mut self.project.captions;
-        if let Some(i) = w.iter().position(|w| w.start >= t - 1e-6) {
-            if i > 0 {
-                w[i].brk = true;
-            }
-        }
-    }
-
     /// Cuts the selected clip (with its linked clips), text or caption at the playhead.
     fn split(&mut self) {
         let t = self.playhead;
         match self.sel {
-            Sel::Clip(id) => {
-                let link = self.project.clip(id).and_then(|c| c.link).map(|_| self.project.new_id());
-                for c in self.project.linked(id) {
-                    if !self.clip_locked(c) {
-                        self.split_clip(c, t, link);
-                    }
-                }
-            }
+            Sel::Clip(id) => self.project.split_linked(id, t),
             Sel::Text(id) if !self.project.texts_locked => {
                 if let Some(i) = self.project.texts.iter().position(|c| c.id == id) {
-                    self.split_text(i, t);
+                    self.project.split_text(i, t);
                 }
             }
-            Sel::Captions if !self.project.captions_locked => self.split_captions(t),
+            Sel::Captions if !self.project.captions_locked => self.project.split_captions(t),
             _ => self.say("Select a clip to split, or use Split all."),
         }
     }
 
-    /// Cuts everything under the playhead on unlocked tracks: clips, texts, captions.
     fn split_all(&mut self) {
-        let t = self.playhead;
-        let ids: Vec<(u64, Option<u64>)> = self
-            .project
-            .tracks
-            .iter()
-            .filter(|tr| !tr.locked)
-            .flat_map(|tr| &tr.clips)
-            .filter(|c| t > c.start && t < c.end())
-            .map(|c| (c.id, c.link))
-            .collect();
-        // Halves on the right keep being linked to each other.
-        let mut links: HashMap<u64, u64> = HashMap::new();
-        for (id, link) in ids {
-            let new = link.map(|l| *links.entry(l).or_insert_with(|| self.project.new_id()));
-            self.split_clip(id, t, new);
-        }
-        if !self.project.texts_locked {
-            let idx: Vec<usize> = (0..self.project.texts.len()).rev().collect();
-            for i in idx {
-                self.split_text(i, t);
-            }
-        }
-        if !self.project.captions_locked {
-            self.split_captions(t);
-        }
+        self.project.split_all(self.playhead);
     }
 
     fn do_undo(&mut self) {
@@ -898,7 +777,7 @@ impl App {
             .show(ctx, |ui| {
                 egui::Frame::new()
                     .fill(theme::SURFACE2.gamma_multiply(alpha))
-                    .stroke(egui::Stroke::new(1.0, theme::BORDER.gamma_multiply(alpha)))
+                    .stroke(egui::Stroke::new(1.0_f32, theme::BORDER.gamma_multiply(alpha)))
                     .corner_radius(12)
                     .inner_margin(egui::Margin::symmetric(16, 10))
                     .show(ui, |ui| {

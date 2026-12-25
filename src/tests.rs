@@ -251,3 +251,140 @@ fn tracks_reorder_within_their_kind() {
     assert_eq!(p.tracks.iter().map(|t| t.id).collect::<Vec<_>>(), [ids[1], ids[0], ids[2]]);
     assert_eq!(p.track_label(0), "V1");
 }
+
+// ---------- editing, no ffmpeg needed ----------
+
+fn item(id: u64, kind: MediaKind, duration: f64, has_audio: bool) -> MediaItem {
+    MediaItem { id, path: PathBuf::from(format!("/m/{id}")), kind, duration, width: 1920, height: 1080, has_audio, crop: None }
+}
+
+/// A 10 s video with sound on V1 (sound linked on A1) and 20 s of music on A2.
+fn editing_project() -> (Project, u64, u64) {
+    let mut p = Project::default();
+    p.aspect = Aspect::Vertical;
+    let (v, music) = (p.new_id(), p.new_id());
+    p.media.push(item(v, MediaKind::Video, 10.0, true));
+    p.media.push(item(music, MediaKind::Audio, 20.0, false));
+    let clip = p.place_media(v, 0.0, None).unwrap();
+    let m = p.place_media(music, 0.0, None).unwrap();
+    (p, clip, m)
+}
+
+fn kinds(p: &Project) -> Vec<(TrackKind, usize)> {
+    p.tracks.iter().map(|t| (t.kind, t.clips.len())).collect()
+}
+
+#[test]
+fn placing_a_video_links_its_sound() {
+    let (p, clip, music) = editing_project();
+    // The first video sets the format.
+    assert_eq!(p.aspect, Aspect::Wide);
+    assert_eq!(kinds(&p), [(TrackKind::Video, 1), (TrackKind::Audio, 1), (TrackKind::Audio, 1)]);
+    let linked = p.linked(clip);
+    assert_eq!(linked.len(), 2);
+    let snd = p.clip(linked[1]).unwrap();
+    assert_eq!((p.track_of(snd.id), snd.start, snd.src_out), (Some(1), 0.0, 10.0));
+    // Music has no link and gets its own track.
+    assert_eq!((p.linked(music), p.track_of(music)), (vec![music], Some(2)));
+}
+
+#[test]
+fn split_cuts_picture_and_sound_together() {
+    let (mut p, clip, music) = editing_project();
+    p.clip_mut(clip).unwrap().speed = 2.0; // 5 s on the timeline
+    let snd = p.linked(clip)[1];
+    p.clip_mut(snd).unwrap().speed = 2.0;
+    p.split_linked(clip, 2.0);
+    assert_eq!(kinds(&p), [(TrackKind::Video, 2), (TrackKind::Audio, 2), (TrackKind::Audio, 1)]);
+    let (left, right) = (&p.tracks[0].clips[0], &p.tracks[0].clips[1]);
+    // At 2x, 2 s on the timeline is 4 s into the source.
+    assert_eq!((left.src_out, right.src_in, right.start), (4.0, 4.0, 2.0));
+    // The right halves are linked to each other, not to the left ones.
+    let r = p.linked(right.id);
+    assert_eq!(r.len(), 2);
+    assert!(!r.contains(&clip) && !r.contains(&snd));
+    assert_eq!(p.linked(clip), [clip, snd]);
+    // The music was not selected, so it is not cut.
+    assert_eq!(p.linked(music), [music]);
+    // No cut right at an edge.
+    p.split_linked(clip, 0.01);
+    assert_eq!(p.tracks[0].clips.len(), 2);
+}
+
+#[test]
+fn locked_tracks_are_not_cut_or_deleted() {
+    let (mut p, clip, _) = editing_project();
+    p.tracks[1].locked = true;
+    p.split_linked(clip, 3.0);
+    p.split_all(6.0);
+    // V1 cut twice, A1 (locked) not at all, A2 music cut once.
+    assert_eq!(kinds(&p), [(TrackKind::Video, 3), (TrackKind::Audio, 1), (TrackKind::Audio, 2)]);
+    p.delete_clip(clip);
+    assert_eq!(kinds(&p), [(TrackKind::Video, 2), (TrackKind::Audio, 1), (TrackKind::Audio, 2)]);
+    assert!(p.clip_locked(p.tracks[1].clips[0].id));
+}
+
+#[test]
+fn split_all_cuts_every_track_text_and_caption() {
+    let (mut p, clip, music) = editing_project();
+    let id = p.new_id();
+    p.texts.push(TextItem { id, text: "Hi".into(), start: 1.0, duration: 8.0, size: 96.0, color: [255; 3], background: false, x: 0.5, y: 0.5 });
+    let w = |s: f64, t: &str| Word { start: s, end: s + 0.4, text: t.into(), brk: false };
+    p.captions = vec![w(3.0, "one"), w(3.5, "two"), w(4.0, "three"), w(4.5, "four")];
+    p.split_all(4.0);
+    assert_eq!(kinds(&p), [(TrackKind::Video, 2), (TrackKind::Audio, 2), (TrackKind::Audio, 2)]);
+    assert_eq!(p.texts.iter().map(|t| (t.start, t.duration)).collect::<Vec<_>>(), [(1.0, 3.0), (4.0, 5.0)]);
+    // A new caption starts at "three", so "two" and "three" are never on screen together.
+    assert_eq!(p.captions.iter().map(|w| w.brk).collect::<Vec<_>>(), [false, false, true, false]);
+    assert_eq!(crate::captions::pages(&p.captions, 10).len(), 2);
+    // Right halves of the video and its sound are linked; the music stays alone.
+    let right = p.tracks[0].clips[1].id;
+    assert_eq!(p.linked(right).len(), 2);
+    assert_eq!(p.linked(p.tracks[2].clips[1].id).len(), 1);
+    // Deleting the left video takes its sound along, and leaves the rest.
+    p.delete_clip(clip);
+    assert_eq!(kinds(&p), [(TrackKind::Video, 1), (TrackKind::Audio, 1), (TrackKind::Audio, 2)]);
+    assert!(p.clip(music).is_some());
+}
+
+#[test]
+fn caption_edits_keep_captions_whole() {
+    use crate::captions::{insert_text, page_text, pages, retime_page, set_page_text};
+    let mut words = vec![];
+    insert_text(&mut words, 1.0, 2.0, "first caption");
+    insert_text(&mut words, 5.0, 6.0, "third");
+    let at = insert_text(&mut words, 3.0, 4.0, "second one here");
+    assert_eq!(at, 2);
+    let pg = pages(&words, 10);
+    assert_eq!(pg.iter().map(|p| page_text(&words, *p)).collect::<Vec<_>>(), ["first caption", "second one here", "third"]);
+    // Same word count keeps times; another count spreads words over the caption.
+    set_page_text(&mut words, pg[1], "the second caption");
+    assert_eq!((words[2].start, words[4].end), (3.0, 4.0));
+    let pg = pages(&words, 10);
+    set_page_text(&mut words, pg[1], "two");
+    assert_eq!((words.len(), words[2].start, words[2].end, words[2].brk), (4, 3.0, 4.0, true));
+    let pg = pages(&words, 10);
+    retime_page(&mut words, pg[0], 0.0, 4.0);
+    assert_eq!((words[0].start, words[1].end), (0.0, 4.0));
+}
+
+#[test]
+fn projects_save_load_and_move_from_the_old_name() {
+    let home = std::env::temp_dir().join(format!("rustycutter-home-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    let old = home.join("Movies/Cutframe/Trip");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::create_dir_all(home.join("Library/Application Support/Cutframe/models")).unwrap();
+    let (p, clip, _) = editing_project();
+    crate::projects::save(&old, &p).unwrap();
+    std::fs::rename(old.join(crate::projects::FILE), old.join("project.cutframe")).unwrap();
+
+    crate::projects::move_old_data_in(&home);
+    let dir = home.join("Movies/Rusty Cutter/Trip");
+    assert!(dir.join(crate::projects::FILE).exists() && !home.join("Movies/Cutframe").exists());
+    assert!(home.join("Library/Application Support/Rusty Cutter/models").is_dir());
+    let back = crate::projects::load(&dir).unwrap();
+    assert_eq!(serde_json::to_string(&back).unwrap(), serde_json::to_string(&p).unwrap());
+    assert_eq!(back.linked(clip).len(), 2);
+    let _ = std::fs::remove_dir_all(&home);
+}

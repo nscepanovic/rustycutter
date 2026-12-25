@@ -380,7 +380,7 @@ impl App {
                     if i == cur {
                         painter.rect_filled(Rect::from_min_size(r.min, Vec2::new(3.0, r.height())), 0, theme::ACCENT);
                     }
-                    painter.hline(r.x_range(), r.bottom() - 0.5, egui::Stroke::new(1.0, theme::BORDER));
+                    painter.hline(r.x_range(), r.bottom() - 0.5, egui::Stroke::new(1.0_f32, theme::BORDER));
 
                     let (ws, we) = (words[pg.first].start, words[pg.last - 1].end);
                     let text = captions::page_text(words, *pg);
@@ -597,7 +597,7 @@ impl App {
         let r = Rect::from_min_size(rect.min + r.min.to_vec2() / ppp, r.size() / ppp);
         ui.painter_at(rect).image(tex.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         if self.sel == Sel::Captions {
-            ui.painter_at(rect.expand(2.0)).rect_stroke(r, 2, egui::Stroke::new(1.5, C_SEL), egui::StrokeKind::Outside);
+            ui.painter_at(rect.expand(2.0)).rect_stroke(r, 2, egui::Stroke::new(1.5_f32, C_SEL), egui::StrokeKind::Outside);
         }
         Some(r)
     }

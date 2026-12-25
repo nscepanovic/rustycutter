@@ -3,7 +3,13 @@ name = "rustycutter"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "Simple open-source video editor for macOS"
+description = "Open-source video editor for macOS: record your screen and camera, cut, add captions, export"
+repository = "https://github.com/nscepanovic/rustycutter"
+homepage = "https://github.com/nscepanovic/rustycutter"
+readme = "README.md"
+keywords = ["video-editor", "macos", "screen-recording", "captions", "whisper"]
+categories = ["multimedia::video", "multimedia"]
+include = ["src/**/*", "tests/**/*", "build.rs", "packaging/**/*", "README.md", "CHANGELOG.md", "LICENSE", "THIRD-PARTY-NOTICES.md"]
 
 [dependencies]
 ab_glyph = "0.2.33"

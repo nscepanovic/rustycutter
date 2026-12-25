@@ -88,7 +88,7 @@ impl App {
                         .dnd_drag_source(egui::Id::new(("media", m.id)), m.id, |ui| {
                             egui::Frame::new()
                                 .fill(if selected { theme::SURFACE2 } else { theme::SURFACE })
-                                .stroke(Stroke::new(1.0, if selected { theme::ACCENT } else { theme::SURFACE }))
+                                .stroke(Stroke::new(1.0_f32, if selected { theme::ACCENT } else { theme::SURFACE }))
                                 .corner_radius(10)
                                 .inner_margin(6)
                                 .show(ui, |ui| {
@@ -478,7 +478,7 @@ impl App {
         let mut t = (t_of(lane_x0) / step).floor() * step;
         while t <= total && x_of(t) < rect.right() {
             let x = x_of(t);
-            lp.line_segment([Pos2::new(x, ruler.bottom() - 7.0), Pos2::new(x, ruler.bottom())], Stroke::new(1.0, Color32::GRAY));
+            lp.line_segment([Pos2::new(x, ruler.bottom() - 7.0), Pos2::new(x, ruler.bottom())], Stroke::new(1.0_f32, Color32::GRAY));
             lp.text(Pos2::new(x + 3.0, ruler.top() + 3.0), Align2::LEFT_TOP, fmt_time(t), FontId::monospace(10.0), Color32::GRAY);
             t += step;
         }
@@ -508,7 +508,7 @@ impl App {
             let dragged = matches!((&self.drag, row), (Drag::Track { cur }, Row::Track(i)) if cur == i);
             painter.rect_filled(head, 6, if dragged { theme::SURFACE2 } else { theme::SURFACE });
             if dragged {
-                painter.rect_stroke(head, 6, Stroke::new(1.5, theme::ACCENT), StrokeKind::Inside);
+                painter.rect_stroke(head, 6, Stroke::new(1.5_f32, theme::ACCENT), StrokeKind::Inside);
             }
             lp.rect_filled(lane, 4, theme::BG);
             // One line: badge, name, then lock and hide/mute on the right.
@@ -532,7 +532,7 @@ impl App {
                 while x < lane.right() {
                     lp.line_segment(
                         [Pos2::new(x, lane.bottom()), Pos2::new(x + lane.height(), lane.top())],
-                        Stroke::new(1.0, Color32::from_white_alpha(10)),
+                        Stroke::new(1.0_f32, Color32::from_white_alpha(10)),
                     );
                     x += 10.0;
                 }
@@ -638,7 +638,7 @@ impl App {
                                 lp.rect_filled(r, 4, Color32::from_black_alpha(160));
                             }
                             lp.with_clip_rect(vis).text(Pos2::new(r.left() + 5.0, r.bottom() - 3.0), Align2::LEFT_BOTTOM, name, FontId::proportional(11.0), Color32::WHITE);
-                            lp.rect_stroke(r, 4, Stroke::new(1.5, C_VIDEO), StrokeKind::Inside);
+                            lp.rect_stroke(r, 4, Stroke::new(1.5_f32, C_VIDEO), StrokeKind::Inside);
                         } else {
                             lp.rect_filled(r, 4, C_AUDIO.gamma_multiply(dim * 0.85));
                             let vol = if (c.volume - 1.0).abs() > 0.005 { format!("  {:.0}%", c.volume * 100.0) } else { String::new() };
@@ -651,9 +651,9 @@ impl App {
                             );
                         }
                         if self.sel == Sel::Clip(c.id) {
-                            lp.rect_stroke(r, 4, Stroke::new(2.0, C_SEL), StrokeKind::Inside);
+                            lp.rect_stroke(r, 4, Stroke::new(2.0_f32, C_SEL), StrokeKind::Inside);
                         } else if sel_links.contains(&c.id) {
-                            lp.rect_stroke(r, 4, Stroke::new(1.0, C_SEL.gamma_multiply(0.7)), StrokeKind::Inside);
+                            lp.rect_stroke(r, 4, Stroke::new(1.0_f32, C_SEL.gamma_multiply(0.7)), StrokeKind::Inside);
                         }
                     }
                 }
@@ -673,7 +673,7 @@ impl App {
                             Color32::WHITE,
                         );
                         if self.sel == Sel::Text(c.id) {
-                            lp.rect_stroke(r, 4, Stroke::new(2.0, C_SEL), StrokeKind::Inside);
+                            lp.rect_stroke(r, 4, Stroke::new(2.0_f32, C_SEL), StrokeKind::Inside);
                         }
                     }
                 }
@@ -698,7 +698,7 @@ impl App {
                             Color32::WHITE,
                         );
                         if self.sel == Sel::Captions && now {
-                            lp.rect_stroke(r, 4, Stroke::new(2.0, C_SEL), StrokeKind::Inside);
+                            lp.rect_stroke(r, 4, Stroke::new(2.0_f32, C_SEL), StrokeKind::Inside);
                         }
                     }
                 }
@@ -853,7 +853,7 @@ impl App {
         // Playhead
         let x = x_of(self.playhead);
         if x >= lane_x0 - 1.0 {
-            lp.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom() - 10.0)], Stroke::new(2.0, C_HEAD));
+            lp.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom() - 10.0)], Stroke::new(2.0_f32, C_HEAD));
             lp.add(egui::Shape::convex_polygon(
                 vec![Pos2::new(x - 6.0, rect.top()), Pos2::new(x + 6.0, rect.top()), Pos2::new(x, rect.top() + 8.0)],
                 C_HEAD,
@@ -1043,7 +1043,7 @@ impl App {
             }
             let selected_box = boxes.iter().find(|(_, id)| self.sel == Sel::Clip(*id)).copied();
             if let Some((r, _)) = selected_box {
-                painter.rect_stroke(r, 2, Stroke::new(1.5, C_SEL), StrokeKind::Outside);
+                painter.rect_stroke(r, 2, Stroke::new(1.5_f32, C_SEL), StrokeKind::Outside);
                 theme::corner_handles(&painter, r);
             }
 
@@ -1079,7 +1079,7 @@ impl App {
                     painter.galley(pos, g, color);
                 }
                 if self.sel == Sel::Text(t.id) {
-                    painter.rect_stroke(box_r, 2, Stroke::new(1.5, C_SEL), StrokeKind::Outside);
+                    painter.rect_stroke(box_r, 2, Stroke::new(1.5_f32, C_SEL), StrokeKind::Outside);
                 }
                 text_rects.push((box_r, t.id));
             }
@@ -1261,7 +1261,7 @@ fn paint_toggle(p: &egui::Painter, r: Rect, icon: Icon, on: bool) {
     };
     p.rect_filled(r, 4, bg);
     let c = r.center();
-    let s = Stroke::new(1.4, fg);
+    let s = Stroke::new(1.4_f32, fg);
     match icon {
         Icon::Lock => {
             let body = Rect::from_center_size(c + Vec2::new(0.0, 2.5), Vec2::new(9.0, 7.0));
@@ -1287,7 +1287,7 @@ fn paint_toggle(p: &egui::Painter, r: Rect, icon: Icon, on: bool) {
             p.add(egui::Shape::closed_line(pts, s));
             p.circle_filled(c, 1.9, fg);
             if on {
-                p.line_segment([c + Vec2::new(-6.0, 5.0), c + Vec2::new(6.0, -5.0)], Stroke::new(1.6, fg));
+                p.line_segment([c + Vec2::new(-6.0, 5.0), c + Vec2::new(6.0, -5.0)], Stroke::new(1.6_f32, fg));
             }
         }
         Icon::Speaker => {

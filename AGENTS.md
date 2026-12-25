@@ -13,7 +13,7 @@ Rust. egui/eframe for UI, ScreenCaptureKit (screencapturekit crate) for screen/w
 ```
 brew install ffmpeg cmake
 cargo run --release
-cargo test   # end-to-end check against real ffmpeg
+cargo test   # editing rules + end-to-end check against real ffmpeg
 RUSTYCUTTER_RECORD_TEST=1 cargo test --test record   # real 3 s screen+camera recording (needs permissions)
 RUSTYCUTTER_SPEECH_TEST=1 cargo test --release --lib speech   # real speech recognition (downloads the 150 MB model once)
 scripts/bundle.sh aarch64-apple-darwin   # dist/Rusty Cutter.app + zip (also x86_64-apple-darwin)
@@ -22,7 +22,7 @@ scripts/bundle.sh aarch64-apple-darwin   # dist/Rusty Cutter.app + zip (also x86
 Releases: bump `version` in Cargo.toml, move CHANGELOG `Unreleased` notes under it, push tag `vX.Y.Z`. `.github/workflows/release.yml` builds both zips and attaches them.
 
 ## Code map
-- `src/model.rs` project data: media, tracks (video tracks stack bottom first, audio tracks mix; lock, hide/mute; clips linked picture+sound), texts, captions, aspect. `migrate()` turns old projects (main track, overlays, audio) into tracks
+- `src/model.rs` project data: media, tracks (video tracks stack bottom first, audio tracks mix; lock, hide/mute; clips linked picture+sound), texts, captions, aspect. `migrate()` turns old projects (main track, overlays, audio) into tracks. Editing operations (place, split, split all, delete with links and locks) live on `Project`, so they are tested without the UI
 - `src/graph.rs` builds ffmpeg filter graphs (shared by preview and export)
 - `src/player.rs` preview playback and scrubbing: one decoder per video track, layers composed in the preview
 - `src/export.rs` MP4 export with progress

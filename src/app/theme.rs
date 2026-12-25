@@ -59,12 +59,12 @@ pub fn apply(ctx: &egui::Context, title_font: Option<Vec<u8>>) {
     v.window_fill = PANEL;
     v.extreme_bg_color = BG;
     v.faint_bg_color = SURFACE;
-    v.window_stroke = Stroke::new(1.0, BORDER);
+    v.window_stroke = Stroke::new(1.0_f32, BORDER);
     v.window_corner_radius = CornerRadius::same(14);
     v.menu_corner_radius = CornerRadius::same(10);
     v.override_text_color = Some(TEXT);
     v.selection.bg_fill = ACCENT;
-    v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
+    v.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
     v.hyperlink_color = ACCENT_HI;
     v.slider_trailing_fill = true;
     let r = CornerRadius::same(8);
@@ -78,13 +78,13 @@ pub fn apply(ctx: &egui::Context, title_font: Option<Vec<u8>>) {
         w.bg_fill = fill;
         w.weak_bg_fill = fill;
         w.corner_radius = r;
-        w.bg_stroke = Stroke::new(1.0, stroke);
+        w.bg_stroke = Stroke::new(1.0_f32, stroke);
     }
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
-    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, MUTED);
-    v.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT);
-    v.widgets.hovered.fg_stroke = Stroke::new(1.0, Color32::WHITE);
-    v.widgets.active.fg_stroke = Stroke::new(1.0, Color32::WHITE);
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER);
+    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, MUTED);
+    v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT);
+    v.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
+    v.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
     ctx.set_style(style);
 }
 
@@ -103,7 +103,7 @@ pub fn ghost(ui: &mut egui::Ui, text: &str) -> Response {
     ui.add(
         egui::Button::new(RichText::new(text))
             .fill(Color32::TRANSPARENT)
-            .stroke(Stroke::new(1.0, BORDER))
+            .stroke(Stroke::new(1.0_f32, BORDER))
             .corner_radius(10)
             .min_size(Vec2::new(0.0, 32.0)),
     )
@@ -186,7 +186,7 @@ pub fn round_button(ui: &mut egui::Ui, icon: &str, caption: &str, on: bool, dang
     let fg = if on || danger { Color32::WHITE } else { RED };
     p.text(c, Align2::CENTER_CENTER, icon, FontId::proportional(16.0), fg);
     if !on && !danger {
-        p.line_segment([c + Vec2::new(-10.0, -10.0), c + Vec2::new(10.0, 10.0)], Stroke::new(2.0, RED));
+        p.line_segment([c + Vec2::new(-10.0, -10.0), c + Vec2::new(10.0, 10.0)], Stroke::new(2.0_f32, RED));
     }
     p.text(rect.center_bottom(), Align2::CENTER_BOTTOM, caption, FontId::proportional(11.0), MUTED);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -204,7 +204,7 @@ pub fn corner_handles(p: &egui::Painter, r: egui::Rect) {
     for c in [r.left_top(), r.right_top(), r.left_bottom(), r.right_bottom()] {
         let h = egui::Rect::from_center_size(c, egui::Vec2::splat(9.0));
         p.rect_filled(h, 2, egui::Color32::WHITE);
-        p.rect_stroke(h, 2, egui::Stroke::new(1.0, ACCENT), egui::StrokeKind::Inside);
+        p.rect_stroke(h, 2, egui::Stroke::new(1.0_f32, ACCENT), egui::StrokeKind::Inside);
     }
 }
 

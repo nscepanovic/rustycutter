@@ -551,6 +551,148 @@ impl Project {
         }
     }
 
+    /// First video on the timeline, the one the format follows.
+    pub fn first_video(&self) -> Option<&MediaItem> {
+        self.tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Video)
+            .flat_map(|t| &t.clips)
+            .filter_map(|c| self.media(c.media))
+            .find(|m| m.kind == MediaKind::Video && m.width > 0 && m.height > 0)
+    }
+
+    /// Puts media on the timeline at `start`, on track `ti` when it has room,
+    /// else on the next free track of that kind. A video with sound gets its
+    /// sound linked on an audio track. Returns the clip id.
+    pub fn place_media(&mut self, media_id: u64, start: f64, ti: Option<usize>) -> Option<u64> {
+        let m = self.media(media_id).cloned()?;
+        // The first video sets the format, so a wide screen gets no black bars.
+        if self.first_video().is_none() && m.kind == MediaKind::Video && m.width > 0 && m.height > 0 {
+            self.aspect = Aspect::of(m.width, m.height);
+        }
+        let kind = if m.kind == MediaKind::Audio { TrackKind::Audio } else { TrackKind::Video };
+        let p = self;
+        let ti = ti.filter(|&i| p.tracks.get(i).map(|t| t.kind == kind).unwrap_or(false));
+        let from = ti.or_else(|| p.tracks.iter().position(|t| t.kind == kind)).unwrap_or(0);
+        let id = p.new_id();
+        let clip = Clip::new(id, m.id, start.max(0.0), m.duration);
+        let end = clip.end();
+        let k = p.free_track(kind, from, clip.start, end);
+        // Which video track it went to, to put its sound on the matching audio track.
+        let nth = p.tracks[..k].iter().filter(|t| t.kind == kind).count();
+        p.tracks[k].clips.push(clip);
+        if kind == TrackKind::Video && m.has_audio {
+            let link = p.new_id();
+            let aid = p.new_id();
+            let from = p.tracks.iter().enumerate().filter(|(_, t)| t.kind == TrackKind::Audio).nth(nth).map(|(i, _)| i);
+            let from = from.or_else(|| p.tracks.iter().position(|t| t.kind == TrackKind::Audio)).unwrap_or(p.tracks.len());
+            let mut a = p.tracks[k].clips.last().unwrap().clone();
+            a.id = aid;
+            a.link = Some(link);
+            let at = p.free_track(TrackKind::Audio, from, a.start, end);
+            p.tracks[at].clips.push(a);
+            if let Some(c) = p.clip_mut(id) {
+                c.link = Some(link);
+            }
+        }
+        Some(id)
+    }
+
+    /// True when clip `id` sits on a locked track, or does not exist.
+    pub fn clip_locked(&self, id: u64) -> bool {
+        self.track_of(id).map(|i| self.tracks[i].locked).unwrap_or(true)
+    }
+
+    /// Deletes clip `id` with its linked clips, except those on locked tracks.
+    pub fn delete_clip(&mut self, id: u64) {
+        let ids: Vec<u64> = self.linked(id).into_iter().filter(|&c| !self.clip_locked(c)).collect();
+        for t in &mut self.tracks {
+            t.clips.retain(|c| !ids.contains(&c.id));
+        }
+    }
+
+    /// Cuts clip `id` at `t`. The right half gets `link` as its link. Returns the new clip id.
+    pub fn split_clip(&mut self, id: u64, t: f64, link: Option<u64>) -> Option<u64> {
+        let ti = self.track_of(id)?;
+        let i = self.tracks[ti].clips.iter().position(|c| c.id == id)?;
+        let c = self.tracks[ti].clips[i].clone();
+        if t <= c.start + 0.05 || t >= c.end() - 0.05 {
+            return None;
+        }
+        let sp = c.src_in + (t - c.start) * c.speed;
+        let mut b = c.clone();
+        b.id = self.new_id();
+        b.src_in = sp;
+        b.start = t;
+        b.fade_in = 0.0;
+        b.link = link;
+        let a = &mut self.tracks[ti].clips[i];
+        a.src_out = sp;
+        a.fade_out = 0.0;
+        let id = b.id;
+        self.tracks[ti].clips.insert(i + 1, b);
+        Some(id)
+    }
+
+    /// Cuts clip `id` and its linked clips at `t`, skipping locked tracks.
+    pub fn split_linked(&mut self, id: u64, t: f64) {
+        let link = self.clip(id).and_then(|c| c.link).map(|_| self.new_id());
+        for c in self.linked(id) {
+            if !self.clip_locked(c) {
+                self.split_clip(c, t, link);
+            }
+        }
+    }
+
+    pub fn split_text(&mut self, i: usize, t: f64) {
+        let c = self.texts[i].clone();
+        if t <= c.start + 0.05 || t >= c.end() - 0.05 {
+            return;
+        }
+        let mut b = c.clone();
+        b.id = self.new_id();
+        b.start = t;
+        b.duration = c.end() - t;
+        self.texts[i].duration = t - c.start;
+        self.texts.insert(i + 1, b);
+    }
+
+    /// Starts a new caption at the first word from `t`, if that is inside one.
+    pub fn split_captions(&mut self, t: f64) {
+        let w = &mut self.captions;
+        if let Some(i) = w.iter().position(|w| w.start >= t - 1e-6) {
+            if i > 0 {
+                w[i].brk = true;
+            }
+        }
+    }
+
+    /// Cuts everything under `t` on unlocked tracks: clips, texts, captions.
+    pub fn split_all(&mut self, t: f64) {
+        let ids: Vec<(u64, Option<u64>)> = self
+            .tracks
+            .iter()
+            .filter(|tr| !tr.locked)
+            .flat_map(|tr| &tr.clips)
+            .filter(|c| t > c.start && t < c.end())
+            .map(|c| (c.id, c.link))
+            .collect();
+        // Halves on the right keep being linked to each other.
+        let mut links: std::collections::HashMap<u64, u64> = Default::default();
+        for (id, link) in ids {
+            let new = link.map(|l| *links.entry(l).or_insert_with(|| self.new_id()));
+            self.split_clip(id, t, new);
+        }
+        if !self.texts_locked {
+            for i in (0..self.texts.len()).rev() {
+                self.split_text(i, t);
+            }
+        }
+        if !self.captions_locked {
+            self.split_captions(t);
+        }
+    }
+
     /// Drop clips whose media is gone.
     pub fn remove_media(&mut self, id: u64) {
         self.media.retain(|m| m.id != id);

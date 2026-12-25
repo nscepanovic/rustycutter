@@ -1,6 +1,33 @@
-# Rusty Cutter
+<h1 align="center">Rusty Cutter</h1>
 
-A simple, fast, open-source video editor for macOS. Record your screen and camera, cut, add captions, export. Native, offline, written in Rust.
+<p align="center">
+  <b>Record your screen and camera, cut, add captions, export.</b><br>
+  A simple, fast, open-source video editor for macOS. Native, offline, written in Rust.
+</p>
+
+<p align="center">
+  <a href="https://github.com/nscepanovic/rustycutter/releases/latest"><img alt="Latest version" src="https://img.shields.io/github/v/release/nscepanovic/rustycutter?label=download&labelColor=232326&color=7c5cff"></a>
+  <img alt="macOS 15+, Apple silicon and Intel" src="https://img.shields.io/badge/macOS_15+-Apple_silicon_|_Intel-3d3d44?labelColor=232326">
+  <a href="https://github.com/nscepanovic/rustycutter/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/nscepanovic/rustycutter/ci.yml?branch=main&label=CI&labelColor=232326"></a>
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-3d3d44?labelColor=232326"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/nscepanovic/rustycutter/releases/latest"><img alt="Download for macOS" src="https://img.shields.io/badge/Download_for_macOS-7C5CFF?style=for-the-badge&logo=apple&logoColor=white"></a>
+</p>
+
+<img alt="Rusty Cutter editor: preview with captions and a camera over the screen, and a timeline with caption, text, two video and two audio tracks" src="docs/readme/editor.png" width="100%">
+
+<table>
+  <tr>
+    <td width="50%"><img alt="Captions panel: caption list with times and characters per second" src="docs/readme/captions.png"></td>
+    <td width="50%"><img alt="Caption style: words at once, size, color and the spoken word highlight" src="docs/readme/caption-style.png"></td>
+  </tr>
+  <tr>
+    <td align="center">Captions from speech, an .srt file or typed by hand</td>
+    <td align="center">Style them, highlight the spoken word</td>
+  </tr>
+</table>
 
 ## Features
 
@@ -23,6 +50,8 @@ A simple, fast, open-source video editor for macOS. Record your screen and camer
 4. The app is not notarized by Apple yet. The first time, open it, then go to System Settings > Privacy & Security and click **Open Anyway**.
 
 Requires macOS 15 or newer.
+
+Or install with Cargo: `brew install ffmpeg cmake && cargo install rustycutter`, then run `rustycutter`.
 
 ## Build from source
 

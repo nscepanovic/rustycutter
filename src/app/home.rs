@@ -120,11 +120,11 @@ impl App {
         let p = ui.painter();
         let hover = resp.hovered();
         p.rect_filled(r, 14, if hover { theme::SURFACE } else { theme::PANEL });
-        p.rect_stroke(r, 14, Stroke::new(1.5, if hover { theme::ACCENT } else { theme::BORDER }), StrokeKind::Inside);
+        p.rect_stroke(r, 14, Stroke::new(1.5_f32, if hover { theme::ACCENT } else { theme::BORDER }), StrokeKind::Inside);
         p.circle_filled(r.center() - Vec2::new(0.0, 16.0), 24.0, theme::ACCENT);
         let c = r.center() - Vec2::new(0.0, 16.0);
-        p.line_segment([c - Vec2::new(9.0, 0.0), c + Vec2::new(9.0, 0.0)], Stroke::new(2.5, Color32::WHITE));
-        p.line_segment([c - Vec2::new(0.0, 9.0), c + Vec2::new(0.0, 9.0)], Stroke::new(2.5, Color32::WHITE));
+        p.line_segment([c - Vec2::new(9.0, 0.0), c + Vec2::new(9.0, 0.0)], Stroke::new(2.5_f32, Color32::WHITE));
+        p.line_segment([c - Vec2::new(0.0, 9.0), c + Vec2::new(0.0, 9.0)], Stroke::new(2.5_f32, Color32::WHITE));
         p.text(r.center() + Vec2::new(0.0, 30.0), Align2::CENTER_CENTER, "New project", FontId::proportional(15.0), theme::TEXT);
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
     }
@@ -151,7 +151,7 @@ impl App {
                 egui::Image::new((t.id(), img.size())).corner_radius(10).paint_at(ui, img);
             }
             None => {
-                p.circle_stroke(img.center(), 16.0, Stroke::new(2.0, theme::BORDER));
+                p.circle_stroke(img.center(), 16.0, Stroke::new(2.0_f32, theme::BORDER));
                 p.circle_filled(img.center(), 8.0, theme::BORDER);
             }
         }
@@ -176,7 +176,7 @@ impl App {
             theme::MUTED,
         );
         if hover {
-            p.rect_stroke(r, 14, Stroke::new(1.5, theme::ACCENT), StrokeKind::Inside);
+            p.rect_stroke(r, 14, Stroke::new(1.5_f32, theme::ACCENT), StrokeKind::Inside);
         }
         let clicked = resp.clicked();
         resp.on_hover_cursor(egui::CursorIcon::PointingHand).context_menu(|ui| {
@@ -231,7 +231,7 @@ impl App {
                         let (r, resp) = ui.allocate_exact_size(Vec2::new(136.0, 86.0), Sense::click());
                         let p = ui.painter();
                         p.rect_filled(r, 12, if on { theme::SURFACE2 } else { theme::SURFACE });
-                        p.rect_stroke(r, 12, Stroke::new(1.5, if on { theme::ACCENT } else { theme::BORDER }), StrokeKind::Inside);
+                        p.rect_stroke(r, 12, Stroke::new(1.5_f32, if on { theme::ACCENT } else { theme::BORDER }), StrokeKind::Inside);
                         p.text(r.center() - Vec2::new(0.0, 12.0), Align2::CENTER_CENTER, icon, FontId::proportional(24.0), theme::TEXT);
                         p.text(r.center() + Vec2::new(0.0, 22.0), Align2::CENTER_CENTER, label, FontId::proportional(13.0), theme::TEXT);
                         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
