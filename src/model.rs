@@ -706,6 +706,29 @@ impl Project {
             .find(|m| m.kind == MediaKind::Video && m.width > 0 && m.height > 0)
     }
 
+    /// Puts media one after another: pictures at the end of the first video
+    /// track, sound files from the start on a track of their own (music under
+    /// the videos). Returns the clip ids.
+    pub fn append_media(&mut self, ids: &[u64]) -> Vec<u64> {
+        let mut out = vec![];
+        let mut music: Option<usize> = None;
+        for &id in ids {
+            let Some(audio) = self.media(id).map(|m| m.kind == MediaKind::Audio) else { continue };
+            let (start, ti) = if audio {
+                (music.map(|i| self.tracks[i].end()).unwrap_or(0.0), music)
+            } else {
+                let ti = self.tracks.iter().position(|t| t.kind == TrackKind::Video);
+                (ti.map(|i| self.tracks[i].end()).unwrap_or(0.0), ti)
+            };
+            let Some(c) = self.place_media(id, start, ti) else { continue };
+            if audio {
+                music = self.track_of(c);
+            }
+            out.push(c);
+        }
+        out
+    }
+
     /// Puts media on the timeline at `start`, on track `ti` when it has room,
     /// else on the next free track of that kind. A video with sound gets its
     /// sound linked on an audio track. Returns the clip id.

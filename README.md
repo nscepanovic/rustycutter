@@ -32,6 +32,7 @@
 ## Features
 
 - **Record** your screen, a single app window or your camera, with microphone and computer sound. Live preview and sound level meters before and during recording.
+- **Or bring your own videos**: no recording needed. Pick or drop video, picture and music files and they land on the timeline in order.
 - **Camera over the screen** (picture in picture): drag to place, scroll or pull a corner to resize.
 - **Timeline with tracks**: as many video and audio tracks as you need, plus text and caption tracks. Reorder tracks, lock them, hide video, mute audio.
 - **Edit**: trim, split one clip or all tracks at once, delete, snap to edges, undo and redo. Picture and sound stay linked until you unlink them.

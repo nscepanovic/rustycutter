@@ -1,4 +1,4 @@
-//! Home: the list of projects, and creating a new one with what it records.
+//! Home: the list of projects, and creating a new one to record or from files.
 
 use super::*;
 use crate::projects::ProjectInfo;
@@ -16,6 +16,8 @@ pub struct Home {
     new_name: String,
     new_kind: RecKind,
     new_camera: bool,
+    /// The new project starts from files instead of a recording.
+    new_import: bool,
     renaming: Option<(PathBuf, String)>,
     deleting: Option<PathBuf>,
 }
@@ -44,6 +46,12 @@ impl App {
         }
         let list = self.home.list.clone().unwrap_or_default();
         let mut open: Option<PathBuf> = None;
+        let mut from_files: Option<Vec<PathBuf>> = None;
+        // Files dropped on the home screen become a new project.
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
+        if !dropped.is_empty() {
+            from_files = Some(dropped);
+        }
 
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::symmetric(40, 32)))
@@ -57,6 +65,10 @@ impl App {
                             self.home.new_name = format!("Project {}", list.len() + 1);
                             self.home.new_kind = RecKind::Screen;
                             self.home.new_camera = true;
+                            self.home.new_import = false;
+                        }
+                        if theme::ghost(ui, "🎬  Edit videos").on_hover_text("Start a project from video files, no recording").clicked() {
+                            from_files = pick_media();
                         }
                         if theme::ghost(ui, "📁  Open folder").clicked() {
                             let _ = std::fs::create_dir_all(projects::root());
@@ -65,7 +77,7 @@ impl App {
                     });
                 });
                 ui.add_space(4.0);
-                ui.label(RichText::new("Record your screen, an app or your camera, then edit and export.").color(theme::MUTED));
+                ui.label(RichText::new("Record your screen, an app or your camera, or bring your own videos, then edit and export.").color(theme::MUTED));
                 if self.no_ffmpeg {
                     ui.add_space(8.0);
                     ui.label(
@@ -92,6 +104,7 @@ impl App {
                                             self.home.new_name = format!("Project {}", list.len() + 1);
                                             self.home.new_kind = RecKind::Screen;
                                             self.home.new_camera = true;
+                                            self.home.new_import = false;
                                         }
                                     }
                                     Some(p) => {
@@ -108,6 +121,11 @@ impl App {
             });
 
         self.new_project_window(ctx);
+        if let Some(files) = from_files {
+            let name = files[0].file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| format!("Project {}", list.len() + 1));
+            self.new_project_from(ctx, &name, files);
+            return;
+        }
         self.rename_window(ctx);
         self.delete_window(ctx);
         if let Some(dir) = open {
@@ -220,29 +238,37 @@ impl App {
                 if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                     create = true;
                 }
-                theme::section(ui, "What will you record?");
+                theme::section(ui, "What will you make it from?");
                 ui.horizontal(|ui| {
                     for (k, icon, label) in [
-                        (RecKind::Screen, "🖥", "Screen"),
-                        (RecKind::Window, "🗔", "App window"),
-                        (RecKind::Camera, "📷", "Camera only"),
+                        (Some(RecKind::Screen), "🖥", "Screen"),
+                        (Some(RecKind::Window), "🗔", "App window"),
+                        (Some(RecKind::Camera), "📷", "Camera only"),
+                        (None, "🎬", "My videos"),
                     ] {
-                        let on = self.home.new_kind == k;
-                        let (r, resp) = ui.allocate_exact_size(Vec2::new(136.0, 86.0), Sense::click());
+                        let on = if self.home.new_import { k.is_none() } else { k == Some(self.home.new_kind) };
+                        let (r, resp) = ui.allocate_exact_size(Vec2::new(100.0, 86.0), Sense::click());
                         let p = ui.painter();
                         p.rect_filled(r, 12, if on { theme::SURFACE2 } else { theme::SURFACE });
                         p.rect_stroke(r, 12, Stroke::new(1.5_f32, if on { theme::ACCENT } else { theme::BORDER }), StrokeKind::Inside);
                         p.text(r.center() - Vec2::new(0.0, 12.0), Align2::CENTER_CENTER, icon, FontId::proportional(24.0), theme::TEXT);
                         p.text(r.center() + Vec2::new(0.0, 22.0), Align2::CENTER_CENTER, label, FontId::proportional(13.0), theme::TEXT);
                         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                            self.home.new_kind = k;
+                            self.home.new_import = k.is_none();
+                            if let Some(k) = k {
+                                self.home.new_kind = k;
+                            }
                         }
                     }
                 });
-                if self.home.new_kind != RecKind::Camera {
-                    ui.checkbox(&mut self.home.new_camera, "Show me on camera too");
+                if self.home.new_import {
+                    ui.label(RichText::new("Pick videos, pictures or music next. They go on the timeline in order. You can still record later.").color(theme::MUTED).size(12.0));
+                } else {
+                    if self.home.new_kind != RecKind::Camera {
+                        ui.checkbox(&mut self.home.new_camera, "Show me on camera too");
+                    }
+                    ui.label(RichText::new("You can change all of this later in the Record tab.").color(theme::MUTED).size(12.0));
                 }
-                ui.label(RichText::new("You can change all of this later in the Record tab.").color(theme::MUTED).size(12.0));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     if theme::primary(ui, "Create project").clicked() {
@@ -255,6 +281,15 @@ impl App {
             });
         if !open {
             self.home.new_open = false;
+        }
+        if create && self.home.new_import {
+            // Stay in the dialog if no files were picked.
+            if let Some(files) = pick_media() {
+                self.home.new_open = false;
+                let name = self.home.new_name.clone();
+                self.new_project_from(ctx, &name, files);
+            }
+            return;
         }
         if create {
             let mut p = Project::default();

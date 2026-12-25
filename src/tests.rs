@@ -549,3 +549,31 @@ fn transition_shows_both_clips_in_preview_and_export() {
     let half = fr.rgba.chunks_exact(4).filter(|c| c[3] > 60 && c[3] < 200).count();
     assert!(half > 1000, "first clip fades in from transparent");
 }
+
+#[test]
+fn files_go_on_the_timeline_in_order_with_music_under_them() {
+    let mut p = Project::default();
+    let ids: Vec<u64> = [(MediaKind::Video, 4.0, true), (MediaKind::Image, 2.0, false), (MediaKind::Audio, 3.0, false), (MediaKind::Video, 5.0, false), (MediaKind::Audio, 2.0, false)]
+        .into_iter()
+        .map(|(k, d, a)| {
+            let id = p.new_id();
+            p.media.push(item(id, k, d, a));
+            id
+        })
+        .collect();
+    let clips = p.append_media(&ids);
+    assert_eq!(clips.len(), 5);
+    let start = |i: usize| p.clip(clips[i]).unwrap().start;
+    // Video, picture, video one after another on V1.
+    assert_eq!((start(0), start(1), start(3)), (0.0, 4.0, 6.0));
+    let v1 = p.track_of(clips[0]).unwrap();
+    assert_eq!(p.track_of(clips[1]), Some(v1));
+    assert_eq!(p.track_of(clips[3]), Some(v1));
+    // The first video's sound is linked under it; music starts at 0 on its own track, one after another.
+    let sound = p.linked(clips[0]).into_iter().find(|&c| c != clips[0]).unwrap();
+    assert_eq!((start(2), start(4)), (0.0, 3.0));
+    let music = p.track_of(clips[2]).unwrap();
+    assert_eq!(p.tracks[music].kind, TrackKind::Audio);
+    assert_ne!(Some(music), p.track_of(sound));
+    assert_eq!(p.track_of(clips[4]), Some(music));
+}
