@@ -1,0 +1,27 @@
+# Changelog
+
+All notable changes to this project are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-25
+
+First public release.
+
+### Added
+
+- Record the screen, an app window or the camera, with microphone and computer sound, with live preview and level meters.
+- Camera over the screen recording (picture in picture), placed and resized in the preview.
+- Projects in folders under `~/Movies/Rusty Cutter`, with autosave.
+- Timeline with video, audio, text and caption tracks: add, reorder, lock, hide and mute tracks.
+- Trim, split, split all tracks, delete, snapping, undo and redo. Linked picture and sound, with unlink.
+- Filmstrip thumbnails on video clips.
+- Captions from speech on the Mac (whisper.cpp), from .srt files or typed by hand, with a caption list, timing and styles.
+- Text overlays.
+- Filters, brightness, contrast, saturation, fades, speed and volume.
+- Import video, audio and images by drag and drop.
+- Export MP4 up to 4K in 16:9, 9:16, 1:1, 4:3 or the video's own shape.
+- Builds for Apple Silicon and Intel Macs.
+
+[Unreleased]: ../../compare/v0.1.0...HEAD
+[0.1.0]: ../../releases/tag/v0.1.0

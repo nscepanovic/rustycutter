@@ -1,0 +1,635 @@
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+pub const FPS: f64 = 30.0;
+pub const IMAGE_DEFAULT_SECS: f64 = 5.0;
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug)]
+pub enum MediaKind {
+    Video,
+    Image,
+    Audio,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct MediaItem {
+    pub id: u64,
+    pub path: PathBuf,
+    pub kind: MediaKind,
+    /// Source length in seconds. Images have no real length.
+    pub duration: f64,
+    pub width: u32,
+    pub height: u32,
+    pub has_audio: bool,
+    /// Picture area to keep (w, h, x, y), e.g. to drop black bars. width/height are already cropped.
+    #[serde(default)]
+    pub crop: Option<[u32; 4]>,
+}
+
+impl MediaItem {
+    /// ffmpeg filter prefix that applies the crop, with a trailing comma, or empty.
+    pub fn crop_vf(&self) -> String {
+        match self.crop {
+            Some([w, h, x, y]) => format!("crop={w}:{h}:{x}:{y},"),
+            None => String::new(),
+        }
+    }
+
+    pub fn name(&self) -> String {
+        self.path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug)]
+pub enum TrackKind {
+    Video,
+    Audio,
+}
+
+/// A piece of media on a track. Video tracks use the picture, audio tracks the sound.
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
+pub struct Clip {
+    pub id: u64,
+    pub media: u64,
+    /// Start on the timeline.
+    pub start: f64,
+    pub src_in: f64,
+    pub src_out: f64,
+    pub speed: f64,
+    pub volume: f32,
+    pub fade_in: f64,
+    pub fade_out: f64,
+    pub brightness: f32,
+    pub contrast: f32,
+    pub saturation: f32,
+    /// Center in the frame, 0..1.
+    pub x: f32,
+    pub y: f32,
+    /// Size, where 1 fits the whole frame.
+    pub scale: f32,
+    /// Clips with the same link move, trim, split and delete together
+    /// (a video and its sound).
+    pub link: Option<u64>,
+}
+
+impl Clip {
+    pub fn new(id: u64, media: u64, start: f64, src_out: f64) -> Self {
+        Self {
+            id,
+            media,
+            start,
+            src_in: 0.0,
+            src_out,
+            speed: 1.0,
+            volume: 1.0,
+            fade_in: 0.0,
+            fade_out: 0.0,
+            brightness: 0.0,
+            contrast: 1.0,
+            saturation: 1.0,
+            x: 0.5,
+            y: 0.5,
+            scale: 1.0,
+            link: None,
+        }
+    }
+
+    /// Length on the timeline.
+    pub fn duration(&self) -> f64 {
+        (self.src_out - self.src_in) / self.speed
+    }
+
+    pub fn end(&self) -> f64 {
+        self.start + self.duration()
+    }
+
+    pub fn has_color_filter(&self) -> bool {
+        self.brightness != 0.0 || self.contrast != 1.0 || self.saturation != 1.0
+    }
+
+    /// Size (w, h, both even) and top-left (x, y) in pixels inside a fw x fh frame.
+    pub fn place(&self, m: &MediaItem, fw: u32, fh: u32) -> (u32, u32, i32, i32) {
+        let ar = if m.width > 0 && m.height > 0 { m.width as f32 / m.height as f32 } else { 16.0 / 9.0 };
+        let (fitw, fith) = fit(ar, fw as f32, fh as f32);
+        let w = ((fitw * self.scale).round() as u32).max(2) & !1;
+        let h = ((fith * self.scale).round() as u32).max(2) & !1;
+        let x = (self.x * fw as f32 - w as f32 / 2.0).round() as i32;
+        let y = (self.y * fh as f32 - h as f32 / 2.0).round() as i32;
+        (w, h, x, y)
+    }
+}
+
+/// Largest w x h of aspect `ar` inside fw x fh.
+pub fn fit(ar: f32, fw: f32, fh: f32) -> (f32, f32) {
+    if ar > fw / fh {
+        (fw, fw / ar)
+    } else {
+        (fh * ar, fh)
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
+pub struct Track {
+    pub id: u64,
+    pub kind: TrackKind,
+    /// Locked tracks are not moved, trimmed, split or deleted.
+    #[serde(default)]
+    pub locked: bool,
+    /// Hidden (video) or muted (audio).
+    #[serde(default)]
+    pub off: bool,
+    pub clips: Vec<Clip>,
+}
+
+impl Track {
+    pub fn new(id: u64, kind: TrackKind) -> Self {
+        Self { id, kind, locked: false, off: false, clips: vec![] }
+    }
+
+    /// True when nothing on this track overlaps `start..end`, ignoring clip `skip`.
+    pub fn free(&self, start: f64, end: f64, skip: Option<u64>) -> bool {
+        self.clips
+            .iter()
+            .filter(|c| Some(c.id) != skip)
+            .all(|c| c.end() <= start + 1e-6 || c.start >= end - 1e-6)
+    }
+
+    pub fn end(&self) -> f64 {
+        self.clips.iter().map(|c| c.end()).fold(0.0, f64::max)
+    }
+
+    /// The clip showing at `t`, the later one if two overlap.
+    pub fn clip_at(&self, t: f64) -> Option<&Clip> {
+        self.clips.iter().rev().find(|c| t >= c.start && t < c.end())
+    }
+}
+
+/// Old project files: one sequential video track, overlays and audio clips.
+pub mod legacy {
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Clone, PartialEq, Serialize, Deserialize)]
+    pub struct VideoClip {
+        pub id: u64,
+        pub media: u64,
+        pub src_in: f64,
+        pub src_out: f64,
+        pub speed: f64,
+        pub volume: f32,
+        pub fade_in: f64,
+        pub fade_out: f64,
+        pub brightness: f32,
+        pub contrast: f32,
+        pub saturation: f32,
+    }
+
+    #[derive(Clone, PartialEq, Serialize, Deserialize)]
+    pub struct AudioClip {
+        pub id: u64,
+        pub media: u64,
+        pub start: f64,
+        pub src_in: f64,
+        pub src_out: f64,
+        pub volume: f32,
+        pub fade_in: f64,
+        pub fade_out: f64,
+    }
+
+    #[derive(Clone, PartialEq, Serialize, Deserialize)]
+    pub struct OverlayClip {
+        pub id: u64,
+        pub media: u64,
+        pub start: f64,
+        pub src_in: f64,
+        pub src_out: f64,
+        pub volume: f32,
+        pub x: f32,
+        pub y: f32,
+        /// Width as a fraction of the frame width.
+        pub scale: f32,
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct TextItem {
+    pub id: u64,
+    pub text: String,
+    pub start: f64,
+    pub duration: f64,
+    /// Font size in pixels at 1080p short side.
+    pub size: f32,
+    pub color: [u8; 3],
+    pub background: bool,
+    /// Center position, 0..1 of the frame.
+    pub x: f32,
+    pub y: f32,
+}
+
+impl TextItem {
+    pub fn end(&self) -> f64 {
+        self.start + self.duration
+    }
+    pub fn visible_at(&self, t: f64) -> bool {
+        t >= self.start && t < self.end()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug)]
+pub enum Aspect {
+    Wide,
+    Vertical,
+    Square,
+    Classic,
+    /// Same shape as a video (e.g. a 3440x1440 screen), so it fills the frame.
+    Source(u32, u32),
+}
+
+impl Aspect {
+    pub const ALL: [Aspect; 4] = [Aspect::Wide, Aspect::Vertical, Aspect::Square, Aspect::Classic];
+
+    /// Matches a w x h video.
+    pub fn of(w: u32, h: u32) -> Aspect {
+        let r = w as f32 / h.max(1) as f32;
+        Aspect::ALL
+            .into_iter()
+            .find(|a| (a.ratio() - r).abs() < 0.01)
+            .unwrap_or(Aspect::Source(w, h))
+    }
+
+    pub fn label(self) -> String {
+        match self {
+            Aspect::Wide => "16:9".into(),
+            Aspect::Vertical => "9:16".into(),
+            Aspect::Square => "1:1".into(),
+            Aspect::Classic => "4:3".into(),
+            Aspect::Source(w, h) => format!("{w}x{h}"),
+        }
+    }
+
+    pub fn ratio(self) -> f32 {
+        match self {
+            Aspect::Wide => 16.0 / 9.0,
+            Aspect::Vertical => 9.0 / 16.0,
+            Aspect::Square => 1.0,
+            Aspect::Classic => 4.0 / 3.0,
+            Aspect::Source(w, h) => w.max(1) as f32 / h.max(1) as f32,
+        }
+    }
+
+    /// Frame size where the short side is `short` pixels. Both sides even.
+    pub fn size(self, short: u32) -> (u32, u32) {
+        let r = self.ratio();
+        let (w, h) = if r >= 1.0 {
+            ((short as f32 * r).round() as u32, short)
+        } else {
+            (short, (short as f32 / r).round() as u32)
+        };
+        (w & !1, h & !1)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum RecKind {
+    #[default]
+    Screen,
+    Window,
+    Camera,
+}
+
+/// What a project records, saved with it so the next take uses the same setup.
+/// Devices are kept by name: ids change between runs, names do not.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecSetup {
+    pub kind: RecKind,
+    /// Display index, 0 is the main one.
+    pub display: usize,
+    /// Window label "App - Title"; matched by app name if the title changed.
+    pub window: String,
+    pub camera: Option<String>,
+    pub mic: Option<String>,
+    pub system_audio: bool,
+    pub cursor: bool,
+    /// Camera overlay position (center, 0..1) and width (fraction of frame width).
+    pub cam_x: f32,
+    pub cam_y: f32,
+    pub cam_scale: f32,
+}
+
+impl Default for RecSetup {
+    fn default() -> Self {
+        Self {
+            kind: RecKind::Screen,
+            display: 0,
+            window: String::new(),
+            camera: None,
+            mic: None,
+            system_audio: false,
+            cursor: true,
+            cam_x: 0.84,
+            cam_y: 0.78,
+            cam_scale: 0.26,
+        }
+    }
+}
+
+/// One spoken word, times in seconds on the timeline.
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
+pub struct Word {
+    pub start: f64,
+    pub end: f64,
+    pub text: String,
+    /// A caption always starts here (manual captions, SRT cues).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub brk: bool,
+}
+
+/// Look of the captions. Colors are RGBA, alpha 0 hides that part.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CaptionStyle {
+    /// Words on screen at once.
+    pub words: usize,
+    /// Color the word being spoken.
+    pub highlight: bool,
+    /// Font size in px for a 1080 px short side.
+    pub size: f32,
+    /// Vertical center, 0..1 of the frame.
+    pub y: f32,
+    pub color: [u8; 4],
+    pub active: [u8; 4],
+    pub outline: [u8; 4],
+    /// Outline width relative to font size.
+    pub outline_w: f32,
+    pub background: [u8; 4],
+    pub uppercase: bool,
+}
+
+impl Default for CaptionStyle {
+    fn default() -> Self {
+        Self {
+            words: 6,
+            highlight: true,
+            size: 64.0,
+            y: 0.82,
+            color: [255, 255, 255, 255],
+            active: [255, 214, 0, 255],
+            outline: [0, 0, 0, 255],
+            outline_w: 0.08,
+            background: [0, 0, 0, 0],
+            uppercase: false,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct Project {
+    pub media: Vec<MediaItem>,
+    /// Video tracks bottom layer first, and audio tracks, in display order per kind.
+    #[serde(default)]
+    pub tracks: Vec<Track>,
+    pub texts: Vec<TextItem>,
+    /// The Text track shows even when empty (added from + Track).
+    #[serde(default)]
+    pub text_track: bool,
+    /// The Captions track shows even when empty.
+    #[serde(default)]
+    pub caption_track: bool,
+    #[serde(default)]
+    pub texts_locked: bool,
+    #[serde(default)]
+    pub texts_hidden: bool,
+    pub aspect: Aspect,
+    pub next_id: u64,
+    #[serde(default)]
+    pub rec: RecSetup,
+    /// Spoken words on timeline time, from speech recognition, editable.
+    #[serde(default)]
+    pub captions: Vec<Word>,
+    #[serde(default)]
+    pub caption_style: CaptionStyle,
+    #[serde(default)]
+    pub captions_locked: bool,
+    #[serde(default)]
+    pub captions_hidden: bool,
+    #[serde(default, skip_serializing)]
+    video: Vec<legacy::VideoClip>,
+    #[serde(default, skip_serializing)]
+    audio: Vec<legacy::AudioClip>,
+    #[serde(default, skip_serializing)]
+    overlays: Vec<legacy::OverlayClip>,
+}
+
+impl Default for Project {
+    fn default() -> Self {
+        Self {
+            media: vec![],
+            tracks: vec![],
+            texts: vec![],
+            text_track: false,
+            caption_track: false,
+            texts_locked: false,
+            texts_hidden: false,
+            aspect: Aspect::Wide,
+            next_id: 1,
+            rec: RecSetup::default(),
+            captions: vec![],
+            caption_style: CaptionStyle::default(),
+            captions_locked: false,
+            captions_hidden: false,
+            video: vec![],
+            audio: vec![],
+            overlays: vec![],
+        }
+    }
+}
+
+impl Project {
+    pub fn new_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    pub fn media(&self, id: u64) -> Option<&MediaItem> {
+        self.media.iter().find(|m| m.id == id)
+    }
+
+    pub fn duration(&self) -> f64 {
+        let c = self.tracks.iter().map(|t| t.end()).fold(0.0, f64::max);
+        let t = self.texts.iter().map(|c| c.end()).fold(0.0, f64::max);
+        let w = self.captions.last().map(|w| w.end).unwrap_or(0.0);
+        c.max(t).max(w)
+    }
+
+    pub fn shows_texts(&self) -> bool {
+        self.text_track || !self.texts.is_empty()
+    }
+
+    pub fn shows_captions(&self) -> bool {
+        self.caption_track || !self.captions.is_empty()
+    }
+
+    pub fn has_clips(&self) -> bool {
+        self.tracks.iter().any(|t| !t.clips.is_empty())
+    }
+
+    pub fn clip(&self, id: u64) -> Option<&Clip> {
+        self.tracks.iter().flat_map(|t| &t.clips).find(|c| c.id == id)
+    }
+
+    pub fn clip_mut(&mut self, id: u64) -> Option<&mut Clip> {
+        self.tracks.iter_mut().flat_map(|t| &mut t.clips).find(|c| c.id == id)
+    }
+
+    /// Index of the track holding clip `id`.
+    pub fn track_of(&self, id: u64) -> Option<usize> {
+        self.tracks.iter().position(|t| t.clips.iter().any(|c| c.id == id))
+    }
+
+    /// Clip `id` and the clips linked to it.
+    pub fn linked(&self, id: u64) -> Vec<u64> {
+        let Some(c) = self.clip(id) else { return vec![] };
+        match c.link {
+            None => vec![id],
+            Some(l) => self.tracks.iter().flat_map(|t| &t.clips).filter(|c| c.link == Some(l)).map(|c| c.id).collect(),
+        }
+    }
+
+    /// Index of a new track of `kind`, added on top of the others of that kind.
+    pub fn add_track(&mut self, kind: TrackKind) -> usize {
+        let id = self.new_id();
+        let at = self.tracks.iter().rposition(|t| t.kind == kind).map(|i| i + 1).unwrap_or(self.tracks.len());
+        self.tracks.insert(at, Track::new(id, kind));
+        at
+    }
+
+    /// First unlocked track of `kind` with room for `start..end`, at or above
+    /// track `from`; a new one when none has room.
+    pub fn free_track(&mut self, kind: TrackKind, from: usize, start: f64, end: f64) -> usize {
+        let found = self
+            .tracks
+            .iter()
+            .enumerate()
+            .skip(from)
+            .find(|(_, t)| t.kind == kind && !t.locked && t.free(start, end, None))
+            .map(|(i, _)| i);
+        found.unwrap_or_else(|| self.add_track(kind))
+    }
+
+    /// Moves track `from` to where track `to` is, shifting the ones between.
+    pub fn move_track(&mut self, from: usize, to: usize) {
+        if from == to || from >= self.tracks.len() || to >= self.tracks.len() {
+            return;
+        }
+        let t = self.tracks.remove(from);
+        self.tracks.insert(to, t);
+    }
+
+    /// The next track of the same kind one step up (`up`) or down on the
+    /// timeline. Video tracks show top layer first, audio tracks in order.
+    pub fn track_neighbor(&self, i: usize, up: bool) -> Option<usize> {
+        let kind = self.tracks[i].kind;
+        let higher_index = (kind == TrackKind::Video) == up;
+        if higher_index {
+            (i + 1..self.tracks.len()).find(|&j| self.tracks[j].kind == kind)
+        } else {
+            (0..i).rev().find(|&j| self.tracks[j].kind == kind)
+        }
+    }
+
+    /// Short track label like V1 or A2.
+    pub fn track_label(&self, i: usize) -> String {
+        let t = &self.tracks[i];
+        let n = self.tracks[..=i].iter().filter(|x| x.kind == t.kind).count();
+        match t.kind {
+            TrackKind::Video => format!("V{n}"),
+            TrackKind::Audio => format!("A{n}"),
+        }
+    }
+
+    /// Drop clips whose media is gone.
+    pub fn remove_media(&mut self, id: u64) {
+        self.media.retain(|m| m.id != id);
+        for t in &mut self.tracks {
+            t.clips.retain(|c| c.media != id);
+        }
+    }
+
+    /// Moves an old project (main track, overlays, audio clips) onto tracks.
+    pub fn migrate(&mut self) {
+        if !self.tracks.is_empty() || (self.video.is_empty() && self.overlays.is_empty() && self.audio.is_empty()) {
+            return;
+        }
+        let ratio = self.aspect.ratio();
+        let video = std::mem::take(&mut self.video);
+        let overlays = std::mem::take(&mut self.overlays);
+        let audio = std::mem::take(&mut self.audio);
+        let mut v1 = Track::new(self.new_id(), TrackKind::Video);
+        let mut a1 = Track::new(self.new_id(), TrackKind::Audio);
+        let mut v2 = Track::new(self.new_id(), TrackKind::Video);
+        let mut a2 = Track::new(self.new_id(), TrackKind::Audio);
+        let mut a3 = Track::new(self.new_id(), TrackKind::Audio);
+        let mut t = 0.0;
+        for c in video {
+            let has_audio = self.media(c.media).map(|m| m.has_audio).unwrap_or(false);
+            let mut n = Clip::new(c.id, c.media, t, c.src_out);
+            n.src_in = c.src_in;
+            n.speed = c.speed;
+            n.fade_in = c.fade_in;
+            n.fade_out = c.fade_out;
+            n.brightness = c.brightness;
+            n.contrast = c.contrast;
+            n.saturation = c.saturation;
+            t += n.duration();
+            if has_audio {
+                let link = self.new_id();
+                n.link = Some(link);
+                let mut a = n.clone();
+                a.id = self.new_id();
+                a.volume = c.volume;
+                a1.clips.push(a);
+            }
+            v1.clips.push(n);
+        }
+        for c in overlays {
+            let Some(m) = self.media(c.media).cloned() else { continue };
+            let ar = if m.width > 0 && m.height > 0 { m.width as f32 / m.height as f32 } else { 16.0 / 9.0 };
+            let (fitw, _) = fit(ar, ratio, 1.0);
+            let mut n = Clip::new(c.id, c.media, c.start, c.src_out);
+            n.src_in = c.src_in;
+            n.x = c.x;
+            n.y = c.y;
+            n.scale = c.scale * ratio / fitw;
+            if m.has_audio && c.volume > 0.0 {
+                let link = self.new_id();
+                n.link = Some(link);
+                let mut a = n.clone();
+                a.id = self.new_id();
+                a.volume = c.volume;
+                a2.clips.push(a);
+            }
+            v2.clips.push(n);
+        }
+        for c in audio {
+            let mut n = Clip::new(c.id, c.media, c.start, c.src_out);
+            n.src_in = c.src_in;
+            n.volume = c.volume;
+            n.fade_in = c.fade_in;
+            n.fade_out = c.fade_out;
+            a3.clips.push(n);
+        }
+        self.tracks = vec![v1];
+        if !v2.clips.is_empty() {
+            self.tracks.push(v2);
+        }
+        for a in [a1, a2, a3] {
+            if !a.clips.is_empty() {
+                self.tracks.push(a);
+            }
+        }
+    }
+}

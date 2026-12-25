@@ -1,0 +1,3 @@
+[env]
+# ScreenCaptureKit recording output needs macOS 15.
+MACOSX_DEPLOYMENT_TARGET = "15.0"
