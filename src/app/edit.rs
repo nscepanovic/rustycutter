@@ -22,14 +22,7 @@ impl App {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     if theme::ghost(ui, "+  Import media").clicked() {
-                        if let Some(files) = rfd::FileDialog::new()
-                            .add_filter(
-                                "Media",
-                                &["mp4", "mov", "m4v", "mkv", "webm", "avi", "mp3", "wav", "m4a", "aac",
-                                  "flac", "ogg", "png", "jpg", "jpeg", "webp", "bmp", "heic", "gif"],
-                            )
-                            .pick_files()
-                        {
+                        if let Some(files) = pick_media() {
                             self.import(ctx, files);
                         }
                     }

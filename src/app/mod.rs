@@ -170,6 +170,16 @@ pub struct StripTex {
     pub frames: Vec<TextureHandle>,
 }
 
+/// Files the app can import.
+pub(super) const MEDIA_EXT: &[&str] = &[
+    "mp4", "mov", "m4v", "mkv", "webm", "avi", "mp3", "wav", "m4a", "aac", "flac", "ogg", "png", "jpg", "jpeg", "webp", "bmp", "heic", "gif",
+];
+
+/// Asks for media files to import. None when cancelled.
+pub(super) fn pick_media() -> Option<Vec<PathBuf>> {
+    rfd::FileDialog::new().add_filter("Media", MEDIA_EXT).pick_files().filter(|f| !f.is_empty())
+}
+
 impl App {
     pub fn new(cc: &eframe::CreationContext) -> Self {
         theme::apply(&cc.egui_ctx, textimg::font_bytes());
@@ -246,8 +256,9 @@ impl App {
 
     // ---------- project actions ----------
 
-    fn import(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>) {
-        let mut n = 0;
+    /// Adds files to the media library. Returns the new media ids.
+    fn import(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>) -> Vec<u64> {
+        let mut ids = vec![];
         for p in paths {
             let id = self.project.next_id;
             match media::probe(&p, id) {
@@ -255,14 +266,30 @@ impl App {
                     self.project.next_id += 1;
                     self.load_thumb(ctx, &m);
                     self.project.media.push(m);
-                    n += 1;
+                    ids.push(id);
                 }
                 Err(e) => self.say(e),
             }
         }
-        if n > 0 {
-            self.say(format!("Imported {n} file(s)."));
+        if !ids.is_empty() {
+            self.say(format!("Imported {} file(s).", ids.len()));
         }
+        ids
+    }
+
+    /// A new project made from files, without recording: they go on the
+    /// timeline one after another and the editor opens.
+    fn new_project_from(&mut self, ctx: &egui::Context, name: &str, files: Vec<PathBuf>) {
+        let dir = match projects::create(name, &Project::default()) {
+            Ok(dir) => dir,
+            Err(e) => return self.say(format!("Cannot create project: {e}")),
+        };
+        self.home.reload();
+        self.open_project(ctx, dir);
+        let ids = self.import(ctx, files);
+        self.project.append_media(&ids);
+        self.tab = Tab::Edit;
+        self.save_now();
     }
 
     fn load_thumb(&mut self, ctx: &egui::Context, m: &MediaItem) {

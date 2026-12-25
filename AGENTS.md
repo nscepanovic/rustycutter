@@ -1,7 +1,7 @@
 # Rusty Cutter
 
 ## What it does
-Open-source, simple video editor for macOS: record the screen, an app window and the camera, import media, arrange clips on a timeline, trim, split, add text, music, filters and fades, export MP4. Native app, everything local.
+Open-source, simple video editor for macOS: record the screen, an app window and the camera, or start from your own files (`Project::append_media` puts them on the timeline), import media, arrange clips on a timeline, trim, split, add text, music, filters and fades, export MP4. Native app, everything local.
 
 ## For whom
 Mac users who need quick edits (social clips, tutorials, family videos) and want something free, fast and offline instead of iMovie, CapCut or web editors.
