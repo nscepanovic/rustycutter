@@ -577,3 +577,103 @@ fn files_go_on_the_timeline_in_order_with_music_under_them() {
     assert_ne!(Some(music), p.track_of(sound));
     assert_eq!(p.track_of(clips[4]), Some(music));
 }
+
+#[test]
+fn overlay_blends_with_the_track_below_around_its_start_and_end() {
+    // Model: a clip at 2..4 on its own track, nothing touching it.
+    let mut t = Track::new(1, TrackKind::Video);
+    t.clips = vec![Clip::new(2, 1, 2.0, 2.0)];
+    t.clips[0].transition = wipe(1.0, Align::Center);
+    t.clips[0].out = wipe(1.0, Align::Center);
+    let c = &t.clips[0];
+    assert_eq!(t.transition_span(c), (0.5, 0.5), "in: half before its start");
+    assert_eq!(t.out_span(c), (0.5, 0.5), "out: half after its end");
+    assert_eq!(t.solo_part(c), (0.5, 1.5));
+    assert_eq!(t.transition_at(1.6).map(|c| c.id), Some(2));
+    assert_eq!(t.out_at(4.4).map(|c| c.id), Some(2));
+    assert!(t.transition_at(1.4).is_none() && t.out_at(4.6).is_none());
+    for (align, span) in [(Align::End, (1.0, 0.0)), (Align::Start, (0.0, 1.0))] {
+        t.clips[0].out = wipe(1.0, align);
+        assert_eq!(t.out_span(&t.clips[0]), span, "{align:?}");
+    }
+    // A clip 0.3 s behind it takes the room it needs first.
+    t.clips[0].out = wipe(1.0, Align::Start);
+    let mut n = Clip::new(3, 1, 4.3, 1.0);
+    n.transition = wipe(0.4, Align::Center);
+    t.clips.push(n);
+    assert_eq!(t.transition_span(&t.clips[1]), (0.2, 0.2));
+    assert!((t.out_span(&t.clips[0]).1 - 0.1).abs() < 1e-9);
+    // A clip right after it: the way out is the next clip's transition.
+    t.clips[1].start = 4.0;
+    assert_eq!(t.out_span(&t.clips[0]), (0.0, 0.0));
+    // Before the start of the timeline there is no room.
+    let mut first = Track::new(1, TrackKind::Video);
+    first.clips = vec![Clip::new(2, 1, 0.0, 2.0)];
+    first.clips[0].transition = wipe(1.0, Align::Center);
+    assert_eq!(first.transition_span(&first.clips[0]), (0.0, 1.0), "all of it after the start");
+
+    // Preview and export: blue over red, fading in around 2 s and out around 4 s.
+    let dir = std::env::temp_dir().join("rustycutter-test-overlay");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut p = Project::default();
+    for (n, color, d) in [("red.mp4", "red", 6), ("blue.mp4", "blue", 2)] {
+        let f = dir.join(n);
+        ff(&["-f", "lavfi", "-i", &format!("color=c={color}:s=320x180:r=30:d={d}"), &f.to_string_lossy()]);
+        let id = p.new_id();
+        p.media.push(media::probe(&f, id).unwrap());
+    }
+    let (red, blue) = (p.media[0].id, p.media[1].id);
+    let v1 = p.add_track(TrackKind::Video);
+    let v2 = p.add_track(TrackKind::Video);
+    p.tracks[v1].clips = vec![Clip::new(p.new_id(), red, 0.0, 6.0)];
+    let mut b = Clip::new(p.new_id(), blue, 2.0, 2.0);
+    b.transition = Some(Transition { kind: "fade".into(), duration: 1.0, align: Align::Center });
+    b.out = Some(Transition { kind: "fade".into(), duration: 1.0, align: Align::Center });
+    p.tracks[v2].clips = vec![b];
+    let (w, h) = p.aspect.size(180);
+    let alpha = |t: f64| {
+        crate::player::frame_at(&p, v2, t, w, h).map(|fr| {
+            let n = fr.rgba.len() / 4;
+            fr.rgba.chunks_exact(4).map(|c| c[3] as usize).sum::<usize>() / n
+        })
+    };
+    assert_eq!(alpha(1.4), None, "nothing on top before the transition");
+    let a = alpha(2.0).unwrap();
+    assert!((90..170).contains(&a), "half way in at the clip start: alpha {a}");
+    assert!(alpha(1.7).unwrap() > 0, "it starts before the clip");
+    assert!(alpha(3.0).unwrap() > 250, "fully on top in the middle");
+    let a = alpha(4.0).unwrap();
+    assert!((90..170).contains(&a), "half way out at the clip end: alpha {a}");
+    assert!(alpha(4.3).unwrap() > 0, "it ends after the clip");
+    assert_eq!(alpha(4.6), None, "gone after the way out");
+
+    let file = dir.join("out.mp4");
+    let state = crate::export::start(p.clone(), 180, file.clone());
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        match &*state.lock().unwrap() {
+            crate::export::ExportState::Running(_) => continue,
+            crate::export::ExportState::Failed(e) => panic!("{e}"),
+            crate::export::ExportState::Done(_) => break,
+        }
+    }
+    let frame = |t: &str| {
+        let out = Command::new("ffmpeg")
+            .args(["-v", "error", "-ss", t, "-i"])
+            .arg(&file)
+            .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+            .output()
+            .unwrap();
+        let px = out.stdout;
+        let red = px.chunks_exact(3).filter(|c| c[0] > 200 && c[2] < 60).count();
+        let blue = px.chunks_exact(3).filter(|c| c[2] > 200 && c[0] < 60).count();
+        let mix = px.chunks_exact(3).filter(|c| (70..190).contains(&c[0]) && (30..190).contains(&c[2])).count();
+        (red, blue, mix)
+    };
+    let all = (w * h) as usize;
+    assert!(frame("1.3").0 > all / 2, "red only before");
+    assert!(frame("2.0").2 > all / 2, "blend at the clip start: {:?}", frame("2.0"));
+    assert!(frame("3.0").1 > all / 2, "blue in the middle");
+    assert!(frame("4.0").2 > all / 2, "blend at the clip end: {:?}", frame("4.0"));
+    assert!(frame("4.7").0 > all / 2, "red only after");
+}

@@ -76,6 +76,10 @@ pub struct Clip {
     /// How the picture comes in from the clip before it on the track.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transition: Option<Transition>,
+    /// How the picture goes out when no clip follows it on the track: it
+    /// blends into the tracks below, around its end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub out: Option<Transition>,
 }
 
 /// A transition into a clip from the clip before it on the same track, placed
@@ -199,6 +203,7 @@ impl Clip {
             scale: 1.0,
             link: None,
             transition: None,
+            out: None,
         }
     }
 
@@ -283,24 +288,59 @@ impl Track {
     }
 
     /// Seconds of clip `c`'s transition before and after its start, each kept
-    /// inside the clip it covers. (0, 0) without one.
+    /// inside the clip it covers, or in the empty space before `c` when no
+    /// clip touches it (there it plays over the tracks below). (0, 0) without one.
     pub fn transition_span(&self, c: &Clip) -> (f64, f64) {
         let Some(t) = &c.transition else { return (0.0, 0.0) };
         let d = t.duration.max(0.0);
-        let (share, room) = match self.clip_before(c) {
-            Some(a) => (t.align.before(), a.duration()),
-            None => (0.0, 0.0),
+        let room = match self.clip_before(c) {
+            Some(a) => a.duration(),
+            None => c.start - self.clips.iter().filter(|x| x.id != c.id && x.end() <= c.start + 1e-9).map(|x| x.end()).fold(0.0, f64::max),
         };
+        let share = t.align.before();
         let before = (d * share).min(room);
-        (before, (d - d * share).min(c.duration()))
+        // Against another clip each side keeps its share; over empty space
+        // what does not fit before goes after.
+        let after = if self.clip_before(c).is_some() { d - d * share } else { d - before };
+        (before, after.min(c.duration()))
     }
 
     /// Part of clip `c` (offsets from its start) shown on its own, outside
     /// the transitions into it and out of it.
     pub fn solo_part(&self, c: &Clip) -> (f64, f64) {
         let from = self.transition_span(c).1;
-        let cut = self.clip_after(c).map(|n| self.transition_span(n).0).unwrap_or(0.0);
+        let cut = self.clip_after(c).map(|n| self.transition_span(n).0).unwrap_or(self.out_span(c).0);
         (from, c.duration() - cut)
+    }
+
+    /// Seconds of clip `c`'s way out before and after its end: the part
+    /// before stays inside `c`, the part after in the empty space behind it.
+    /// (0, 0) without one or when a clip follows it.
+    pub fn out_span(&self, c: &Clip) -> (f64, f64) {
+        let Some(t) = &c.out else { return (0.0, 0.0) };
+        if self.clip_after(c).is_some() {
+            return (0.0, 0.0);
+        }
+        let d = t.duration.max(0.0);
+        let share = t.align.before();
+        let inside = (c.duration() - self.transition_span(c).1).max(0.0);
+        let behind = self
+            .clips
+            .iter()
+            .filter(|x| x.id != c.id && x.start >= c.end() - 1e-9)
+            .map(|x| x.start - self.transition_span(x).0)
+            .fold(f64::INFINITY, f64::min)
+            - c.end();
+        let after = (d - d * share).min(behind.max(0.0));
+        ((d - after).min(inside), after)
+    }
+
+    /// The clip whose way out is playing at `t`.
+    pub fn out_at(&self, t: f64) -> Option<&Clip> {
+        self.clips.iter().find(|c| {
+            let (b, a) = self.out_span(c);
+            a + b > 0.0 && t >= c.end() - b && t < c.end() + a
+        })
     }
 
     /// The clip whose transition is playing at `t`.
@@ -798,6 +838,7 @@ impl Project {
         let a = &mut self.tracks[ti].clips[i];
         a.src_out = sp;
         a.fade_out = 0.0;
+        a.out = None;
         let id = b.id;
         self.tracks[ti].clips.insert(i + 1, b);
         Some(id)

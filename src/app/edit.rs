@@ -162,6 +162,7 @@ impl App {
                     let mut c = c0.clone();
                     let mut unlink = false;
                     let has_before = self.project.tracks[ti].clip_before(&c0).is_some();
+                    let room_before = has_before || c0.start > 1.0 / FPS;
                     let next = self.project.tracks[ti].clip_after(&c0).map(|n| (n.id, n.transition.clone()));
                     let mut next_tr = next.as_ref().and_then(|n| n.1.clone());
 
@@ -211,10 +212,14 @@ impl App {
                         ui.add(egui::Slider::new(&mut c.fade_out, 0.0..=5.0).text("Fade out s"));
                         if kind == TrackKind::Video {
                             ui.separator();
-                            transition_picker(ui, "Transition in", &mut c.transition, has_before);
+                            let note = (!has_before).then_some("No clip right before this one: it blends with the tracks below, around its start.");
+                            transition_picker(ui, "Transition in", &mut c.transition, room_before, note);
+                            ui.separator();
                             if next.is_some() {
-                                ui.separator();
-                                transition_picker(ui, "Transition out", &mut next_tr, true);
+                                transition_picker(ui, "Transition out", &mut next_tr, true, None);
+                            } else {
+                                let note = "No clip right after this one: it blends into the tracks below, around its end.";
+                                transition_picker(ui, "Transition out", &mut c.out, true, Some(note));
                             }
                             ui.separator();
                             ui.label("Filter");
@@ -657,6 +662,16 @@ impl App {
                                 let lv = lp.with_clip_rect(rr.intersect(lanes));
                                 lv.rect_filled(tr, 4, Color32::from_white_alpha(60));
                                 lv.line_segment([tr.left_bottom(), tr.right_top()], Stroke::new(1.5_f32, Color32::WHITE));
+                            }
+                            let (b, a) = track.out_span(c);
+                            if a + b > 0.0 {
+                                let tr = Rect::from_min_max(
+                                    Pos2::new(x_of(c.end() - b), r.top()),
+                                    Pos2::new(x_of(c.end() + a).max(x_of(c.end() - b) + 6.0), r.bottom()),
+                                );
+                                let lv = lp.with_clip_rect(rr.intersect(lanes));
+                                lv.rect_filled(tr, 4, Color32::from_white_alpha(60));
+                                lv.line_segment([tr.left_top(), tr.right_bottom()], Stroke::new(1.5_f32, Color32::WHITE));
                             }
                             lp.rect_stroke(r, 4, Stroke::new(1.5_f32, C_VIDEO), StrokeKind::Inside);
                         } else {
@@ -1344,7 +1359,7 @@ fn fit_frac(p: &Project, id: u64, ratio: f32) -> f32 {
 
 /// A transition at a cut: none, or one of the ffmpeg transitions by group,
 /// its length and, when there is a clip on both sides, where it sits.
-fn transition_picker(ui: &mut egui::Ui, name: &str, tr: &mut Option<Transition>, both_sides: bool) {
+fn transition_picker(ui: &mut egui::Ui, name: &str, tr: &mut Option<Transition>, align: bool, note: Option<&str>) {
     ui.horizontal(|ui| {
         ui.label(name);
         if let Some(t) = tr.as_ref() {
@@ -1356,7 +1371,7 @@ fn transition_picker(ui: &mut egui::Ui, name: &str, tr: &mut Option<Transition>,
     });
     if let Some(t) = tr.as_mut() {
         ui.add(egui::Slider::new(&mut t.duration, 0.2..=3.0).text("Length s"));
-        if both_sides {
+        if align {
             ui.horizontal(|ui| {
                 for (a, label, tip) in [
                     (Align::End, "End at cut", "All of it before the cut"),
@@ -1368,8 +1383,8 @@ fn transition_picker(ui: &mut egui::Ui, name: &str, tr: &mut Option<Transition>,
             });
         }
     }
-    if !both_sides {
-        ui.weak("No clip right before this one: it plays over its start, over the tracks below.");
+    if let Some(note) = note {
+        ui.weak(note);
     }
     for group in ["Dissolve", "Iris", "Motion", "Wipe"] {
         egui::CollapsingHeader::new(group).id_salt((name, group)).show(ui, |ui| {

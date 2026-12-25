@@ -6,7 +6,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Added
 
-- Transitions between video clips: 58 dissolves, iris shapes, slides and wipes, with their length, placed before, on or after the cut. Set from either clip; the timeline length stays the same.
+- Transitions between video clips: 58 dissolves, iris shapes, slides and wipes, with their length, placed before, on or after the cut. Set from either clip; the timeline length stays the same. A clip on an upper track with nothing next to it blends with the tracks below around its start and its end.
 - Edit your own videos without recording: "Edit videos" on the home screen, "My videos" in a new project, or drop files on the home screen. They go on the timeline in order, music from the start on its own track.
 
 ## [0.1.0] - 2026-12-25
