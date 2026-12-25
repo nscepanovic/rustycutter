@@ -158,6 +158,18 @@ fn decoder(c: &Clip, m: &MediaItem, cw: u32, ch: u32, offset: f64) -> Option<Chi
         .ok()
 }
 
+fn piece_decoder(pc: &graph::Piece, tail: &str) -> Option<Child> {
+    Command::new("ffmpeg")
+        .args(["-v", "error", "-nostdin"])
+        .args(pc.inputs.concat())
+        .args(["-filter_complex", &format!("{}{tail}[o]", pc.filter), "-map", "[o]"])
+        .args(["-an", "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()
+}
+
 /// Frames of one video track from `t0` on, at each clip's own size and place
 /// in a w x h frame. Gaps send an empty frame.
 fn track_thread(p: Project, ti: usize, t0: f64, w: u32, h: u32, tx: SyncSender<VFrame>, stop: Arc<AtomicBool>) {
@@ -171,25 +183,51 @@ fn track_thread(p: Project, ti: usize, t0: f64, w: u32, h: u32, tx: SyncSender<V
         if m.kind == MediaKind::Audio {
             continue;
         }
-        let o = (t0 - c.start).max(0.0);
-        let (cw, ch, x, y) = c.place(m, w, h);
-        let Some(mut child) = decoder(&c, m, cw, ch, o) else { return };
-        let mut out = child.stdout.take().unwrap();
-        let mut k = 0u64;
-        loop {
-            let mut buf = vec![0u8; (cw * ch * 4) as usize];
-            if out.read_exact(&mut buf).is_err() {
-                break;
+        let track = &p.tracks[ti];
+        // The transition into it, as whole frames.
+        if let Some(pc) = graph::transition_piece(&p, track, &c, w, h, 0).filter(|pc| t0 < pc.start + pc.duration) {
+            let Some(mut child) = piece_decoder(&pc, "") else { return };
+            let mut out = child.stdout.take().unwrap();
+            let mut k = 0u64;
+            loop {
+                let mut buf = vec![0u8; (w * h * 4) as usize];
+                if out.read_exact(&mut buf).is_err() {
+                    break;
+                }
+                let t = pc.start + k as f64 / FPS;
+                k += 1;
+                if t < t0 - 0.5 / FPS {
+                    continue;
+                }
+                if !send(&tx, VFrame { t, w, h, x: 0, y: 0, rgba: buf }, &stop) {
+                    kill(child);
+                    return;
+                }
             }
-            let t = c.start + o + k as f64 / FPS;
-            k += 1;
-            if !send(&tx, VFrame { t, w: cw, h: ch, x, y, rgba: buf }, &stop) {
-                kill(child);
-                return;
-            }
+            kill(child);
         }
-        kill(child);
-        if !send(&tx, hidden(c.end()), &stop) {
+        // Then the part shown on its own, up to the next transition.
+        let (from, to) = track.solo_part(&c);
+        let o = (t0 - c.start).max(from);
+        let frames = ((to - o) * FPS).round() as i64;
+        if frames > 0 {
+            let (cw, ch, x, y) = c.place(m, w, h);
+            let Some(mut child) = decoder(&c, m, cw, ch, o) else { return };
+            let mut out = child.stdout.take().unwrap();
+            for k in 0..frames {
+                let mut buf = vec![0u8; (cw * ch * 4) as usize];
+                if out.read_exact(&mut buf).is_err() {
+                    break;
+                }
+                let t = c.start + o + k as f64 / FPS;
+                if !send(&tx, VFrame { t, w: cw, h: ch, x, y, rgba: buf }, &stop) {
+                    kill(child);
+                    return;
+                }
+            }
+            kill(child);
+        }
+        if !send(&tx, hidden(c.start + to), &stop) {
             return;
         }
     }
@@ -302,13 +340,21 @@ pub fn frame_at(p: &Project, ti: usize, t: f64, w: u32, h: u32) -> Option<VFrame
     if track.off {
         return None;
     }
+    if let Some(pc) = track.transition_at(t).and_then(|c| graph::transition_piece(p, track, c, w, h, 0)) {
+        let o = t - pc.start;
+        let mut child = piece_decoder(&pc, &format!(",trim=start={},setpts=PTS-STARTPTS", graph::f(o)))?;
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        let ok = child.stdout.as_mut()?.read_exact(&mut rgba).is_ok();
+        kill(child);
+        return ok.then_some(VFrame { t, w, h, x: 0, y: 0, rgba });
+    }
     let c = track.clip_at(t)?;
     let m = p.media(c.media)?;
     if m.kind == MediaKind::Audio {
         return None;
     }
-    let (cw, ch, x, y) = c.place(m, w, h);
     let o = t - c.start;
+    let (cw, ch, x, y) = c.place(m, w, h);
     let rgba = decode_frame(&graph::clip_input(c, m, o), &graph::video_chain(c, m, cw, ch, o), cw, ch)?;
     Some(VFrame { t, w: cw, h: ch, x, y, rgba })
 }

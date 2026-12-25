@@ -1,6 +1,6 @@
 //! Builds ffmpeg command lines from a project: export, audio preview, preview segments.
 
-use crate::model::{Clip, MediaItem, MediaKind, Project, TrackKind, FPS};
+use crate::model::{Clip, MediaItem, MediaKind, Project, Track, TrackKind, FPS};
 use std::path::PathBuf;
 
 pub fn f(x: f64) -> String {
@@ -59,6 +59,87 @@ pub fn video_chain(c: &Clip, m: &MediaItem, w: u32, h: u32, offset: f64) -> Stri
     s
 }
 
+/// A clip's picture moved onto a transparent w x h frame at (x, y), cut to what shows.
+fn onto_frame(cw: u32, ch: u32, x: i32, y: i32, w: u32, h: u32) -> String {
+    let (cx, cy) = ((-x).max(0), (-y).max(0));
+    let vw = (cw as i32).min(w as i32 - x) - cx;
+    let vh = (ch as i32).min(h as i32 - y) - cy;
+    if vw <= 0 || vh <= 0 {
+        return format!(",format=yuva444p,crop=2:2:0:0,colorchannelmixer=aa=0,pad={w}:{h}:0:0:color=black@0");
+    }
+    format!(",format=yuva444p,crop={vw}:{vh}:{cx}:{cy},pad={w}:{h}:{}:{}:color=black@0", x.max(0), y.max(0))
+}
+
+/// A clip's transition: the clip before it and this clip mixed by ffmpeg
+/// xfade, as a full w x h picture with transparency, from `start` on the timeline.
+pub struct Piece {
+    pub inputs: Vec<Vec<String>>,
+    /// Filter graph; its last chain has no output label, append one.
+    pub filter: String,
+    pub start: f64,
+    pub duration: f64,
+}
+
+/// Input and filter chain for `len` seconds of clip `c` from offset `o` (may
+/// run past either end: the first or last frame is held there), placed on a
+/// transparent w x h frame.
+fn stretch(c: &Clip, m: &MediaItem, o: f64, len: f64, w: u32, h: u32, input: usize, label: &str) -> (Vec<String>, String) {
+    let path = m.path.to_string_lossy().to_string();
+    let (cw, ch, x, y) = c.place(m, w, h);
+    if m.kind == MediaKind::Image {
+        let args = vec!["-loop".into(), "1".into(), "-framerate".into(), f(FPS), "-t".into(), f(len), "-i".into(), path];
+        let chain = format!("[{input}:v]{}{}[{label}]", video_chain(c, m, cw, ch, o.max(0.0)), onto_frame(cw, ch, x, y, w, h));
+        return (args, chain);
+    }
+    // Media actually used: from `a` to `b` (offsets), kept inside the file and
+    // with at least half a second so there is always a frame to hold.
+    let lo = -(c.src_in / c.speed);
+    let hi = (m.duration - c.src_in) / c.speed;
+    let mut a = o.max(lo);
+    let b = (o + len).min(hi).max(a + 1.0 / FPS);
+    if b - a < 0.5 {
+        a = (b - 0.5).max(lo);
+    }
+    let args = vec!["-ss".into(), f(c.src_in + a * c.speed), "-t".into(), f((b - a) * c.speed), "-i".into(), path];
+    let chain = format!(
+        "[{input}:v]{},tpad=start_mode=clone:start_duration={}:stop_mode=clone:stop_duration={},trim=start={}:duration={},setpts=PTS-STARTPTS{}[{label}]",
+        video_chain(c, m, cw, ch, a),
+        f((a - o).max(0.0)),
+        f(len),
+        f((o - a).max(0.0)),
+        f(len),
+        onto_frame(cw, ch, x, y, w, h)
+    );
+    (args, chain)
+}
+
+/// The transition piece of clip `c` on `track`, with inputs numbered from `first`.
+pub fn transition_piece(p: &Project, track: &Track, c: &Clip, w: u32, h: u32, first: usize) -> Option<Piece> {
+    let kind = &c.transition.as_ref()?.kind;
+    let (before, after) = track.transition_span(c);
+    let d = before + after;
+    let m = p.media(c.media)?;
+    if d < 1.0 / FPS || m.kind == MediaKind::Audio {
+        return None;
+    }
+    let start = c.start - before;
+    let mut inputs = vec![];
+    let mut fl = vec![];
+    match track.clip_before(c).and_then(|a| Some((a, p.media(a.media)?))).filter(|(_, am)| am.kind != MediaKind::Audio) {
+        Some((a, am)) => {
+            let (args, chain) = stretch(a, am, a.duration() - before, d, w, h, first, "ta");
+            inputs.push(args);
+            fl.push(chain);
+        }
+        None => fl.push(format!("color=c=black@0:s={w}x{h}:r={FPS}:d={},format=yuva444p[ta]", f(d))),
+    }
+    let (args, chain) = stretch(c, m, -before, d, w, h, first + inputs.len(), "tb");
+    inputs.push(args);
+    fl.push(chain);
+    fl.push(format!("[ta][tb]xfade=transition={kind}:duration={}:offset=0,format=yuva444p", f(d)));
+    Some(Piece { inputs, filter: fl.join(";"), start, duration: d })
+}
+
 fn atempo(speed: f64) -> String {
     if (speed - 1.0).abs() < 1e-6 {
         return String::new();
@@ -101,11 +182,11 @@ pub fn build(p: &Project, size: Option<(u32, u32)>, texts: &[TextOverlay], capti
     let total = p.duration().max(0.1);
     let mut inputs: Vec<String> = vec![];
     let mut n = 0usize;
-    let mut push = |inputs: &mut Vec<String>, args: Vec<String>| -> usize {
+    fn push(inputs: &mut Vec<String>, n: &mut usize, args: Vec<String>) -> usize {
         inputs.extend(args);
-        n += 1;
-        n - 1
-    };
+        *n += 1;
+        *n - 1
+    }
     let mut fl: Vec<String> = vec![];
 
     // Video: black base, then every video track from the bottom layer up.
@@ -120,21 +201,39 @@ pub fn build(p: &Project, size: Option<(u32, u32)>, texts: &[TextOverlay], capti
                 if m.kind == MediaKind::Audio {
                     continue;
                 }
-                let (cw, ch, x, y) = c.place(m, w, h);
-                let i = push(&mut inputs, clip_input(c, m, 0.0));
-                fl.push(format!("[{i}:v]{},setpts=PTS+{}/TB[c{k}]", video_chain(c, m, cw, ch, 0.0), f(c.start)));
-                fl.push(format!(
-                    "[{cur}][c{k}]overlay=x={x}:y={y}:eof_action=pass:enable='between(t,{},{})'[v{k}]",
-                    f(c.start),
-                    f(c.end())
-                ));
-                cur = format!("v{k}");
+                // The transition into it, then the part shown on its own.
+                if let Some(pc) = transition_piece(p, t, c, w, h, n) {
+                    for args in pc.inputs {
+                        push(&mut inputs, &mut n, args);
+                    }
+                    let filter = pc.filter.replace("[ta]", &format!("[ta{k}]")).replace("[tb]", &format!("[tb{k}]"));
+                    fl.push(format!("{filter},setpts=PTS+{}/TB[tr{k}]", f(pc.start)));
+                    fl.push(format!(
+                        "[{cur}][tr{k}]overlay=x=0:y=0:eof_action=pass:enable='between(t,{},{})'[vtr{k}]",
+                        f(pc.start),
+                        f(pc.start + pc.duration - 0.5 / FPS)
+                    ));
+                    cur = format!("vtr{k}");
+                }
+                let (from, to) = t.solo_part(c);
+                if to - from >= 1.0 / FPS {
+                    let (cw, ch, x, y) = c.place(m, w, h);
+                    let i = push(&mut inputs, &mut n, clip_input(c, m, from));
+                    fl.push(format!("[{i}:v]{},setpts=PTS+{}/TB[c{k}]", video_chain(c, m, cw, ch, from), f(c.start + from)));
+                    fl.push(format!(
+                        "[{cur}][c{k}]overlay=x={x}:y={y}:eof_action=pass:enable='between(t,{},{})'[v{k}]",
+                        f(c.start + from),
+                        f(c.start + to - 0.5 / FPS)
+                    ));
+                    cur = format!("v{k}");
+                }
                 k += 1;
             }
         }
         for (j, t) in texts.iter().enumerate() {
             let i = push(
                 &mut inputs,
+                &mut n,
                 vec!["-loop".into(), "1".into(), "-framerate".into(), f(FPS), "-t".into(), f(t.end), "-i".into(), t.png.to_string_lossy().to_string()],
             );
             fl.push(format!(
@@ -149,6 +248,7 @@ pub fn build(p: &Project, size: Option<(u32, u32)>, texts: &[TextOverlay], capti
         if let Some(c) = captions {
             let i = push(
                 &mut inputs,
+                &mut n,
                 vec!["-f".into(), "concat".into(), "-safe".into(), "0".into(), "-i".into(), c.list.to_string_lossy().to_string()],
             );
             fl.push(format!("[{i}:v]format=rgba,fps={FPS},setpts=PTS-STARTPTS[cap]"));
@@ -167,7 +267,7 @@ pub fn build(p: &Project, size: Option<(u32, u32)>, texts: &[TextOverlay], capti
             if !m.has_audio || c.volume <= 0.0 {
                 continue;
             }
-            let i = push(&mut inputs, clip_input(c, m, 0.0));
+            let i = push(&mut inputs, &mut n, clip_input(c, m, 0.0));
             let j = mix.len();
             let ms = (c.start * 1000.0).round() as i64;
             fl.push(format!(

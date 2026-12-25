@@ -168,6 +168,9 @@ impl App {
                     let mut vol = sound.and_then(|s| p.clip(s)).map(|c| c.volume);
                     let mut c = c0.clone();
                     let mut unlink = false;
+                    let has_before = self.project.tracks[ti].clip_before(&c0).is_some();
+                    let next = self.project.tracks[ti].clip_after(&c0).map(|n| (n.id, n.transition.clone()));
+                    let mut next_tr = next.as_ref().and_then(|n| n.1.clone());
 
                     title(ui, if kind == TrackKind::Video { "Clip" } else { "Audio" });
                     if let Some(m) = &m {
@@ -215,6 +218,12 @@ impl App {
                         ui.add(egui::Slider::new(&mut c.fade_out, 0.0..=5.0).text("Fade out s"));
                         if kind == TrackKind::Video {
                             ui.separator();
+                            transition_picker(ui, "Transition in", &mut c.transition, has_before);
+                            if next.is_some() {
+                                ui.separator();
+                                transition_picker(ui, "Transition out", &mut next_tr, true);
+                            }
+                            ui.separator();
                             ui.label("Filter");
                             ui.horizontal_wrapped(|ui| {
                                 for (name, b, ct, s) in [
@@ -244,6 +253,13 @@ impl App {
                                 .clicked();
                         }
                     });
+                    if let Some((nid, tr)) = next {
+                        if tr != next_tr {
+                            if let Some(x) = self.project.clip_mut(nid) {
+                                x.transition = next_tr;
+                            }
+                        }
+                    }
                     c.fade_in = c.fade_in.min(c.duration());
                     c.fade_out = c.fade_out.min(c.duration());
                     let speed_changed = c.speed != c0.speed;
@@ -638,6 +654,17 @@ impl App {
                                 lp.rect_filled(r, 4, Color32::from_black_alpha(160));
                             }
                             lp.with_clip_rect(vis).text(Pos2::new(r.left() + 5.0, r.bottom() - 3.0), Align2::LEFT_BOTTOM, name, FontId::proportional(11.0), Color32::WHITE);
+                            let (b, a) = track.transition_span(c);
+                            if a + b > 0.0 {
+                                // The transition: a light band over its seconds, across the cut, with a diagonal.
+                                let tr = Rect::from_min_max(
+                                    Pos2::new(x_of(c.start - b), r.top()),
+                                    Pos2::new(x_of(c.start + a).max(x_of(c.start - b) + 6.0), r.bottom()),
+                                );
+                                let lv = lp.with_clip_rect(rr.intersect(lanes));
+                                lv.rect_filled(tr, 4, Color32::from_white_alpha(60));
+                                lv.line_segment([tr.left_bottom(), tr.right_top()], Stroke::new(1.5_f32, Color32::WHITE));
+                            }
                             lp.rect_stroke(r, 4, Stroke::new(1.5_f32, C_VIDEO), StrokeKind::Inside);
                         } else {
                             lp.rect_filled(r, 4, C_AUDIO.gamma_multiply(dim * 0.85));
@@ -1320,4 +1347,50 @@ fn fit_frac(p: &Project, id: u64, ratio: f32) -> f32 {
             crate::model::fit(ar, ratio, 1.0).0 / ratio
         })
         .unwrap_or(1.0)
+}
+
+/// A transition at a cut: none, or one of the ffmpeg transitions by group,
+/// its length and, when there is a clip on both sides, where it sits.
+fn transition_picker(ui: &mut egui::Ui, name: &str, tr: &mut Option<Transition>, both_sides: bool) {
+    ui.horizontal(|ui| {
+        ui.label(name);
+        if let Some(t) = tr.as_ref() {
+            ui.weak(crate::model::transition_label(&t.kind));
+            if ui.small_button("Remove").clicked() {
+                *tr = None;
+            }
+        }
+    });
+    if let Some(t) = tr.as_mut() {
+        ui.add(egui::Slider::new(&mut t.duration, 0.2..=3.0).text("Length s"));
+        if both_sides {
+            ui.horizontal(|ui| {
+                for (a, label, tip) in [
+                    (Align::End, "End at cut", "All of it before the cut"),
+                    (Align::Center, "Center on cut", "Half before the cut, half after"),
+                    (Align::Start, "Start at cut", "All of it after the cut"),
+                ] {
+                    ui.selectable_value(&mut t.align, a, label).on_hover_text(tip);
+                }
+            });
+        }
+    }
+    if !both_sides {
+        ui.weak("No clip right before this one: it plays over its start, over the tracks below.");
+    }
+    for group in ["Dissolve", "Iris", "Motion", "Wipe"] {
+        egui::CollapsingHeader::new(group).id_salt((name, group)).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (kind, label, _) in crate::model::TRANSITIONS.iter().filter(|t| t.2 == group) {
+                    let on = tr.as_ref().is_some_and(|t| t.kind == *kind);
+                    if ui.selectable_label(on, *label).clicked() {
+                        match tr.as_mut() {
+                            Some(t) => t.kind = kind.to_string(),
+                            None => *tr = Some(Transition { kind: kind.to_string(), duration: 1.0, align: Align::Center }),
+                        }
+                    }
+                }
+            });
+        });
+    }
 }
