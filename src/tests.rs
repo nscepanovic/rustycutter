@@ -391,26 +391,43 @@ fn projects_save_load_and_move_from_the_old_name() {
 
 // ---------- transitions ----------
 
-fn wipe(d: f64) -> Option<Transition> {
-    Some(Transition { kind: "wipeleft".into(), duration: d })
+fn wipe(d: f64, align: Align) -> Option<Transition> {
+    Some(Transition { kind: "wipeleft".into(), duration: d, align })
 }
 
 #[test]
 fn transitions_stay_on_the_left_half_and_old_projects_load() {
     let (mut p, v, _) = editing_project();
     let ti = p.track_of(v).unwrap();
-    p.tracks[ti].clips[0].transition = wipe(1.0);
+    p.tracks[ti].clips[0].transition = wipe(1.0, Align::Center);
     let right = p.split_clip(v, 2.0, None).unwrap();
-    assert_eq!(p.clip(v).unwrap().transition, wipe(1.0));
+    assert_eq!(p.clip(v).unwrap().transition, wipe(1.0, Align::Center));
     assert_eq!(p.clip(right).unwrap().transition, None);
     // The right half starts where the left ends.
     let t = &p.tracks[ti];
-    assert_eq!(t.clip_before(p.clip(right).unwrap()).map(|c| c.id), Some(v));
-    assert!(t.clip_before(p.clip(v).unwrap()).is_none());
-    // Length never runs past the clip.
-    let mut c = Clip::new(1, 1, 0.0, 0.5);
-    c.transition = wipe(2.0);
-    assert!((c.transition_len() - 0.5).abs() < 1e-9);
+    let (left, r) = (p.clip(v).unwrap(), p.clip(right).unwrap());
+    assert_eq!(t.clip_before(r).map(|c| c.id), Some(v));
+    assert_eq!(t.clip_after(left).map(|c| c.id), Some(right));
+    assert!(t.clip_before(left).is_none());
+    // With nothing before, it all plays after the start whatever the alignment.
+    assert_eq!(t.transition_span(left), (0.0, 1.0));
+
+    // Around a cut at 2 s: where it sits, and each side kept inside its clip.
+    let mut t = Track::new(1, TrackKind::Video);
+    t.clips = vec![Clip::new(2, 1, 0.0, 2.0), Clip::new(3, 1, 2.0, 0.4)];
+    for (align, span, solo_a, solo_b) in [
+        (Align::Center, (0.5, 0.4), (0.0, 1.5), (0.4, 0.4)),
+        (Align::End, (1.0, 0.0), (0.0, 1.0), (0.0, 0.4)),
+        (Align::Start, (0.0, 0.4), (0.0, 2.0), (0.4, 0.4)),
+    ] {
+        t.clips[1].transition = wipe(1.0, align);
+        assert_eq!(t.transition_span(&t.clips[1]), span, "{align:?}");
+        assert_eq!(t.solo_part(&t.clips[0]), solo_a, "{align:?}");
+        assert_eq!(t.solo_part(&t.clips[1]), solo_b, "{align:?}");
+    }
+    t.clips[1].transition = wipe(1.0, Align::Center);
+    assert_eq!(t.transition_at(1.6).map(|c| c.id), Some(3));
+    assert!(t.transition_at(1.4).is_none());
     // Saved without a transition field, loads as none; saved with none, writes no field.
     let json = serde_json::to_string(&Clip::new(1, 1, 0.0, 1.0)).unwrap();
     assert!(!json.contains("transition"));
@@ -437,7 +454,7 @@ fn transition_shows_both_clips_in_preview_and_export() {
     let v1 = p.add_track(TrackKind::Video);
     let a = Clip::new(p.new_id(), red, 0.0, 2.0);
     let mut b = Clip::new(p.new_id(), blue, 2.0, 2.0);
-    b.transition = wipe(1.0);
+    b.transition = wipe(1.0, Align::Start);
     p.tracks[v1].clips = vec![a, b];
     assert!((p.duration() - 4.0).abs() < 1e-9, "a transition keeps the timeline length");
 
@@ -459,7 +476,7 @@ fn transition_shows_both_clips_in_preview_and_export() {
     // Every offered transition renders.
     for (kind, ..) in TRANSITIONS {
         let mut q = p.clone();
-        q.tracks[v1].clips[1].transition = Some(Transition { kind: kind.to_string(), duration: 1.0 });
+        q.tracks[v1].clips[1].transition = Some(Transition { kind: kind.to_string(), duration: 1.0, align: Align::Start });
         assert!(crate::player::frame_at(&q, 0, 2.5, w, h).is_some(), "{kind} does not render");
     }
 
@@ -490,8 +507,44 @@ fn transition_shows_both_clips_in_preview_and_export() {
     let (r, b) = frame("3.5");
     assert!(r == 0 && b > 1000, "after the transition: red {r} blue {b}");
 
+    // Centered on the cut: half over the end of red (its last frame held), half over blue.
+    let mut q = p.clone();
+    q.tracks[v1].clips[1].transition = wipe(1.0, Align::Center);
+    let at = |t: f64| {
+        let fr = crate::player::frame_at(&q, 0, t, w, h).unwrap();
+        count(&fr.rgba, 4)
+    };
+    let (r, b) = at(2.0);
+    assert!(r > 1000 && b > 1000, "centered, at the cut: red {r} blue {b}");
+    assert_eq!(at(1.4).1, 0, "centered, before it starts: all red");
+    assert_eq!(at(2.6).0, 0, "centered, after it ends: all blue");
+    let file = dir.join("centered.mp4");
+    let state = crate::export::start(q.clone(), 180, file.clone());
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        match &*state.lock().unwrap() {
+            crate::export::ExportState::Running(_) => continue,
+            crate::export::ExportState::Failed(e) => panic!("{e}"),
+            crate::export::ExportState::Done(_) => break,
+        }
+    }
+    assert!((media::probe(&file, 9).unwrap().duration - 4.0).abs() < 0.15);
+    let frame = |t: &str| {
+        let out = Command::new("ffmpeg")
+            .args(["-v", "error", "-ss", t, "-i"])
+            .arg(&file)
+            .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+            .output()
+            .unwrap();
+        count(&out.stdout, 3)
+    };
+    let (r, b) = frame("2.0");
+    assert!(r > 1000 && b > 1000, "centered export at the cut: red {r} blue {b}");
+    assert_eq!(frame("1.3").1, 0, "centered export before it: all red");
+    assert_eq!(frame("2.7").0, 0, "centered export after it: all blue");
+
     // Into the first clip, with nothing before it: it comes in over black.
-    p.tracks[v1].clips[0].transition = Some(Transition { kind: "fade".into(), duration: 1.0 });
+    p.tracks[v1].clips[0].transition = Some(Transition { kind: "fade".into(), duration: 1.0, align: Align::Center });
     let fr = crate::player::frame_at(&p, 0, 0.5, w, h).unwrap();
     let half = fr.rgba.chunks_exact(4).filter(|c| c[3] > 60 && c[3] < 200).count();
     assert!(half > 1000, "first clip fades in from transparent");

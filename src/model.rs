@@ -78,14 +78,39 @@ pub struct Clip {
     pub transition: Option<Transition>,
 }
 
-/// A transition into a clip, played over its first `duration` seconds. The
-/// clip before it on the same track runs on under it (its media past the cut,
-/// or its last frame held); with no clip before, it comes in over the tracks below.
+/// A transition into a clip from the clip before it on the same track, placed
+/// around the cut by `align`. Each side runs on past the cut on its media, or
+/// holds its last (first) frame where the media ends. With no clip before, it
+/// plays over the start of the clip and comes in over the tracks below.
 #[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
 pub struct Transition {
     /// ffmpeg xfade name, one of `TRANSITIONS`.
     pub kind: String,
     pub duration: f64,
+    #[serde(default)]
+    pub align: Align,
+}
+
+/// Where a transition sits around the cut.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+pub enum Align {
+    /// All of it before the cut, over the end of the clip before.
+    End,
+    #[default]
+    Center,
+    /// All of it after the cut, over the start of the clip.
+    Start,
+}
+
+impl Align {
+    /// Share of the transition before the cut.
+    pub fn before(self) -> f64 {
+        match self {
+            Align::End => 1.0,
+            Align::Center => 0.5,
+            Align::Start => 0.0,
+        }
+    }
 }
 
 /// Transitions offered: (ffmpeg xfade name, label, group).
@@ -182,10 +207,6 @@ impl Clip {
         (self.src_out - self.src_in) / self.speed
     }
 
-    /// Seconds the transition into this clip lasts (0 without one).
-    pub fn transition_len(&self) -> f64 {
-        self.transition.as_ref().map(|t| t.duration.clamp(0.0, self.duration())).unwrap_or(0.0)
-    }
 
     pub fn end(&self) -> f64 {
         self.start + self.duration()
@@ -254,6 +275,40 @@ impl Track {
     /// The clip that ends where clip `c` starts (within a frame), if any.
     pub fn clip_before(&self, c: &Clip) -> Option<&Clip> {
         self.clips.iter().find(|x| x.id != c.id && x.start < c.start && (x.end() - c.start).abs() < 1.0 / FPS)
+    }
+
+    /// The clip that starts where clip `c` ends (within a frame), if any.
+    pub fn clip_after(&self, c: &Clip) -> Option<&Clip> {
+        self.clips.iter().find(|x| x.id != c.id && x.start > c.start && (x.start - c.end()).abs() < 1.0 / FPS)
+    }
+
+    /// Seconds of clip `c`'s transition before and after its start, each kept
+    /// inside the clip it covers. (0, 0) without one.
+    pub fn transition_span(&self, c: &Clip) -> (f64, f64) {
+        let Some(t) = &c.transition else { return (0.0, 0.0) };
+        let d = t.duration.max(0.0);
+        let (share, room) = match self.clip_before(c) {
+            Some(a) => (t.align.before(), a.duration()),
+            None => (0.0, 0.0),
+        };
+        let before = (d * share).min(room);
+        (before, (d - d * share).min(c.duration()))
+    }
+
+    /// Part of clip `c` (offsets from its start) shown on its own, outside
+    /// the transitions into it and out of it.
+    pub fn solo_part(&self, c: &Clip) -> (f64, f64) {
+        let from = self.transition_span(c).1;
+        let cut = self.clip_after(c).map(|n| self.transition_span(n).0).unwrap_or(0.0);
+        (from, c.duration() - cut)
+    }
+
+    /// The clip whose transition is playing at `t`.
+    pub fn transition_at(&self, t: f64) -> Option<&Clip> {
+        self.clips.iter().find(|c| {
+            let (b, a) = self.transition_span(c);
+            a + b > 0.0 && t >= c.start - b && t < c.start + a
+        })
     }
 }
 

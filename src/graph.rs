@@ -70,59 +70,74 @@ fn onto_frame(cw: u32, ch: u32, x: i32, y: i32, w: u32, h: u32) -> String {
     format!(",format=yuva444p,crop={vw}:{vh}:{cx}:{cy},pad={w}:{h}:{}:{}:color=black@0", x.max(0), y.max(0))
 }
 
-/// The first seconds of a clip that has a transition: the clip before it and
-/// this clip mixed by ffmpeg xfade, as a full w x h picture with transparency.
+/// A clip's transition: the clip before it and this clip mixed by ffmpeg
+/// xfade, as a full w x h picture with transparency, from `start` on the timeline.
 pub struct Piece {
     pub inputs: Vec<Vec<String>>,
     /// Filter graph; its last chain has no output label, append one.
     pub filter: String,
+    pub start: f64,
     pub duration: f64,
+}
+
+/// Input and filter chain for `len` seconds of clip `c` from offset `o` (may
+/// run past either end: the first or last frame is held there), placed on a
+/// transparent w x h frame.
+fn stretch(c: &Clip, m: &MediaItem, o: f64, len: f64, w: u32, h: u32, input: usize, label: &str) -> (Vec<String>, String) {
+    let path = m.path.to_string_lossy().to_string();
+    let (cw, ch, x, y) = c.place(m, w, h);
+    if m.kind == MediaKind::Image {
+        let args = vec!["-loop".into(), "1".into(), "-framerate".into(), f(FPS), "-t".into(), f(len), "-i".into(), path];
+        let chain = format!("[{input}:v]{}{}[{label}]", video_chain(c, m, cw, ch, o.max(0.0)), onto_frame(cw, ch, x, y, w, h));
+        return (args, chain);
+    }
+    // Media actually used: from `a` to `b` (offsets), kept inside the file and
+    // with at least half a second so there is always a frame to hold.
+    let lo = -(c.src_in / c.speed);
+    let hi = (m.duration - c.src_in) / c.speed;
+    let mut a = o.max(lo);
+    let b = (o + len).min(hi).max(a + 1.0 / FPS);
+    if b - a < 0.5 {
+        a = (b - 0.5).max(lo);
+    }
+    let args = vec!["-ss".into(), f(c.src_in + a * c.speed), "-t".into(), f((b - a) * c.speed), "-i".into(), path];
+    let chain = format!(
+        "[{input}:v]{},tpad=start_mode=clone:start_duration={}:stop_mode=clone:stop_duration={},trim=start={}:duration={},setpts=PTS-STARTPTS{}[{label}]",
+        video_chain(c, m, cw, ch, a),
+        f((a - o).max(0.0)),
+        f(len),
+        f((o - a).max(0.0)),
+        f(len),
+        onto_frame(cw, ch, x, y, w, h)
+    );
+    (args, chain)
 }
 
 /// The transition piece of clip `c` on `track`, with inputs numbered from `first`.
 pub fn transition_piece(p: &Project, track: &Track, c: &Clip, w: u32, h: u32, first: usize) -> Option<Piece> {
     let kind = &c.transition.as_ref()?.kind;
-    let d = c.transition_len();
+    let (before, after) = track.transition_span(c);
+    let d = before + after;
     let m = p.media(c.media)?;
     if d < 1.0 / FPS || m.kind == MediaKind::Audio {
         return None;
     }
+    let start = c.start - before;
     let mut inputs = vec![];
     let mut fl = vec![];
-    let before = track.clip_before(c).and_then(|a| Some((a, p.media(a.media)?))).filter(|(_, am)| am.kind != MediaKind::Audio);
-    match before {
+    match track.clip_before(c).and_then(|a| Some((a, p.media(a.media)?))).filter(|(_, am)| am.kind != MediaKind::Audio) {
         Some((a, am)) => {
-            // A little of its end, then past the cut; its last frame is held if the media stops.
-            let back = a.duration().min(0.5);
-            let o = a.duration() - back;
-            let path = am.path.to_string_lossy().to_string();
-            inputs.push(match am.kind {
-                MediaKind::Image => vec!["-loop".into(), "1".into(), "-framerate".into(), f(FPS), "-t".into(), f(back + d), "-i".into(), path],
-                _ => vec!["-ss".into(), f(a.src_in + o * a.speed), "-t".into(), f((back + d) * a.speed), "-i".into(), path],
-            });
-            let (cw, ch, x, y) = a.place(am, w, h);
-            fl.push(format!(
-                "[{first}:v]{},tpad=stop_mode=clone:stop_duration={},trim=start={}:duration={},setpts=PTS-STARTPTS{}[ta]",
-                video_chain(a, am, cw, ch, o),
-                f(d),
-                f(back),
-                f(d),
-                onto_frame(cw, ch, x, y, w, h)
-            ));
+            let (args, chain) = stretch(a, am, a.duration() - before, d, w, h, first, "ta");
+            inputs.push(args);
+            fl.push(chain);
         }
         None => fl.push(format!("color=c=black@0:s={w}x{h}:r={FPS}:d={},format=yuva444p[ta]", f(d))),
     }
-    let i = first + inputs.len();
-    inputs.push(clip_input(c, m, 0.0));
-    let (cw, ch, x, y) = c.place(m, w, h);
-    fl.push(format!(
-        "[{i}:v]{},trim=duration={},setpts=PTS-STARTPTS{}[tb]",
-        video_chain(c, m, cw, ch, 0.0),
-        f(d),
-        onto_frame(cw, ch, x, y, w, h)
-    ));
+    let (args, chain) = stretch(c, m, -before, d, w, h, first + inputs.len(), "tb");
+    inputs.push(args);
+    fl.push(chain);
     fl.push(format!("[ta][tb]xfade=transition={kind}:duration={}:offset=0,format=yuva444p", f(d)));
-    Some(Piece { inputs, filter: fl.join(";"), duration: d })
+    Some(Piece { inputs, filter: fl.join(";"), start, duration: d })
 }
 
 fn atempo(speed: f64) -> String {
@@ -186,30 +201,29 @@ pub fn build(p: &Project, size: Option<(u32, u32)>, texts: &[TextOverlay], capti
                 if m.kind == MediaKind::Audio {
                     continue;
                 }
-                // The transition first, then the rest of the clip.
-                let mut from = 0.0;
+                // The transition into it, then the part shown on its own.
                 if let Some(pc) = transition_piece(p, t, c, w, h, n) {
                     for args in pc.inputs {
                         push(&mut inputs, &mut n, args);
                     }
                     let filter = pc.filter.replace("[ta]", &format!("[ta{k}]")).replace("[tb]", &format!("[tb{k}]"));
-                    fl.push(format!("{filter},setpts=PTS+{}/TB[tr{k}]", f(c.start)));
+                    fl.push(format!("{filter},setpts=PTS+{}/TB[tr{k}]", f(pc.start)));
                     fl.push(format!(
                         "[{cur}][tr{k}]overlay=x=0:y=0:eof_action=pass:enable='between(t,{},{})'[vtr{k}]",
-                        f(c.start),
-                        f(c.start + pc.duration - 0.5 / FPS)
+                        f(pc.start),
+                        f(pc.start + pc.duration - 0.5 / FPS)
                     ));
                     cur = format!("vtr{k}");
-                    from = pc.duration;
                 }
-                if c.duration() - from >= 1.0 / FPS {
+                let (from, to) = t.solo_part(c);
+                if to - from >= 1.0 / FPS {
                     let (cw, ch, x, y) = c.place(m, w, h);
                     let i = push(&mut inputs, &mut n, clip_input(c, m, from));
                     fl.push(format!("[{i}:v]{},setpts=PTS+{}/TB[c{k}]", video_chain(c, m, cw, ch, from), f(c.start + from)));
                     fl.push(format!(
                         "[{cur}][c{k}]overlay=x={x}:y={y}:eof_action=pass:enable='between(t,{},{})'[v{k}]",
                         f(c.start + from),
-                        f(c.end())
+                        f(c.start + to - 0.5 / FPS)
                     ));
                     cur = format!("v{k}");
                 }

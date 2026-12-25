@@ -6,7 +6,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ### Added
 
-- Transitions between video clips: 58 dissolves, iris shapes, slides and wipes, with their length. They play over the start of a clip and keep the timeline length.
+- Transitions between video clips: 58 dissolves, iris shapes, slides and wipes, with their length, placed before, on or after the cut. Set from either clip; the timeline length stays the same.
 
 ## [0.1.0] - 2026-12-25
 
