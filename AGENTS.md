@@ -23,7 +23,7 @@ Releases: bump `version` in Cargo.toml, move CHANGELOG `Unreleased` notes under 
 
 ## Code map
 - `src/model.rs` project data: media, tracks (video tracks stack bottom first, audio tracks mix; lock, hide/mute; clips linked picture+sound), texts, captions, aspect. `migrate()` turns old projects (main track, overlays, audio) into tracks. Editing operations (place, split, split all, delete with links and locks) live on `Project`, so they are tested without the UI
-- `src/graph.rs` builds ffmpeg filter graphs (shared by preview and export). A clip's transition (`Clip.transition`, ffmpeg xfade) is a full-frame piece around the cut (`Align`: end at, center on, start at); each side runs past the cut on its media or holds its last or first frame. `Track::transition_span` and `solo_part` say which seconds the piece and each clip cover, `transition_piece` builds it for export, playback and scrubbing alike
+- `src/graph.rs` builds ffmpeg filter graphs (shared by preview and export). A clip's transition (`Clip.transition`, ffmpeg xfade) is a full-frame piece around the cut (`Align`: end at, center on, start at); each side runs past the cut on its media or holds its last or first frame. `Track::transition_span` and `solo_part` say which seconds the piece and each clip cover, `transition_piece` builds it for export, playback and scrubbing alike. With no clip after it, `Clip.out` is the way out to transparent around its end (`out_span`, `out_piece`)
 - `src/player.rs` preview playback and scrubbing: one decoder per video track, layers composed in the preview
 - `src/export.rs` MP4 export with progress
 - `src/textimg.rs` text to PNG

@@ -185,26 +185,10 @@ fn track_thread(p: Project, ti: usize, t0: f64, w: u32, h: u32, tx: SyncSender<V
         }
         let track = &p.tracks[ti];
         // The transition into it, as whole frames.
-        if let Some(pc) = graph::transition_piece(&p, track, &c, w, h, 0).filter(|pc| t0 < pc.start + pc.duration) {
-            let Some(mut child) = piece_decoder(&pc, "") else { return };
-            let mut out = child.stdout.take().unwrap();
-            let mut k = 0u64;
-            loop {
-                let mut buf = vec![0u8; (w * h * 4) as usize];
-                if out.read_exact(&mut buf).is_err() {
-                    break;
-                }
-                let t = pc.start + k as f64 / FPS;
-                k += 1;
-                if t < t0 - 0.5 / FPS {
-                    continue;
-                }
-                if !send(&tx, VFrame { t, w, h, x: 0, y: 0, rgba: buf }, &stop) {
-                    kill(child);
-                    return;
-                }
+        if let Some(pc) = graph::transition_piece(&p, track, &c, w, h, 0) {
+            if !play_piece(&pc, t0, w, h, &tx, &stop) {
+                return;
             }
-            kill(child);
         }
         // Then the part shown on its own, up to the next transition.
         let (from, to) = track.solo_part(&c);
@@ -230,7 +214,40 @@ fn track_thread(p: Project, ti: usize, t0: f64, w: u32, h: u32, tx: SyncSender<V
         if !send(&tx, hidden(c.start + to), &stop) {
             return;
         }
+        // The way out when nothing follows it.
+        if let Some(pc) = graph::out_piece(&p, track, &c, w, h, 0) {
+            if !play_piece(&pc, t0, w, h, &tx, &stop) || !send(&tx, hidden(pc.start + pc.duration), &stop) {
+                return;
+            }
+        }
     }
+}
+
+/// Sends the frames of a piece from `t0` on; false when playback stopped.
+fn play_piece(pc: &graph::Piece, t0: f64, w: u32, h: u32, tx: &SyncSender<VFrame>, stop: &Arc<AtomicBool>) -> bool {
+    if t0 >= pc.start + pc.duration {
+        return true;
+    }
+    let Some(mut child) = piece_decoder(pc, "") else { return false };
+    let mut out = child.stdout.take().unwrap();
+    let mut k = 0u64;
+    loop {
+        let mut buf = vec![0u8; (w * h * 4) as usize];
+        if out.read_exact(&mut buf).is_err() {
+            break;
+        }
+        let t = pc.start + k as f64 / FPS;
+        k += 1;
+        if t < t0 - 0.5 / FPS {
+            continue;
+        }
+        if !send(tx, VFrame { t, w, h, x: 0, y: 0, rgba: buf }, stop) {
+            kill(child);
+            return false;
+        }
+    }
+    kill(child);
+    true
 }
 
 fn audio_thread(
@@ -340,7 +357,11 @@ pub fn frame_at(p: &Project, ti: usize, t: f64, w: u32, h: u32) -> Option<VFrame
     if track.off {
         return None;
     }
-    if let Some(pc) = track.transition_at(t).and_then(|c| graph::transition_piece(p, track, c, w, h, 0)) {
+    let piece = track
+        .transition_at(t)
+        .and_then(|c| graph::transition_piece(p, track, c, w, h, 0))
+        .or_else(|| track.out_at(t).and_then(|c| graph::out_piece(p, track, c, w, h, 0)));
+    if let Some(pc) = piece {
         let o = t - pc.start;
         let mut child = piece_decoder(&pc, &format!(",trim=start={},setpts=PTS-STARTPTS", graph::f(o)))?;
         let mut rgba = vec![0u8; (w * h * 4) as usize];

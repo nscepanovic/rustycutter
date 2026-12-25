@@ -140,6 +140,25 @@ pub fn transition_piece(p: &Project, track: &Track, c: &Clip, w: u32, h: u32, fi
     Some(Piece { inputs, filter: fl.join(";"), start, duration: d })
 }
 
+/// The way out of clip `c` when no clip follows it: from its picture to
+/// transparent, around its end.
+pub fn out_piece(p: &Project, track: &Track, c: &Clip, w: u32, h: u32, first: usize) -> Option<Piece> {
+    let kind = &c.out.as_ref()?.kind;
+    let (before, after) = track.out_span(c);
+    let d = before + after;
+    let m = p.media(c.media)?;
+    if d < 1.0 / FPS || m.kind == MediaKind::Audio {
+        return None;
+    }
+    let (args, chain) = stretch(c, m, c.duration() - before, d, w, h, first, "ta");
+    let fl = [
+        chain,
+        format!("color=c=black@0:s={w}x{h}:r={FPS}:d={},format=yuva444p[tb]", f(d)),
+        format!("[ta][tb]xfade=transition={kind}:duration={}:offset=0,format=yuva444p", f(d)),
+    ];
+    Some(Piece { inputs: vec![args], filter: fl.join(";"), start: c.end() - before, duration: d })
+}
+
 fn atempo(speed: f64) -> String {
     if (speed - 1.0).abs() < 1e-6 {
         return String::new();
@@ -187,6 +206,20 @@ pub fn build(p: &Project, size: Option<(u32, u32)>, texts: &[TextOverlay], capti
         *n += 1;
         *n - 1
     }
+    /// Lays a piece over `cur` between its start and end; returns the new label.
+    fn add_piece(pc: Piece, tag: &str, cur: &str, inputs: &mut Vec<String>, n: &mut usize, fl: &mut Vec<String>) -> String {
+        for args in pc.inputs {
+            push(inputs, n, args);
+        }
+        let filter = pc.filter.replace("[ta]", &format!("[ta{tag}]")).replace("[tb]", &format!("[tb{tag}]"));
+        fl.push(format!("{filter},setpts=PTS+{}/TB[tr{tag}]", f(pc.start)));
+        fl.push(format!(
+            "[{cur}][tr{tag}]overlay=x=0:y=0:eof_action=pass:enable='between(t,{},{})'[vtr{tag}]",
+            f(pc.start),
+            f(pc.start + pc.duration - 0.5 / FPS)
+        ));
+        format!("vtr{tag}")
+    }
     let mut fl: Vec<String> = vec![];
 
     // Video: black base, then every video track from the bottom layer up.
@@ -201,19 +234,9 @@ pub fn build(p: &Project, size: Option<(u32, u32)>, texts: &[TextOverlay], capti
                 if m.kind == MediaKind::Audio {
                     continue;
                 }
-                // The transition into it, then the part shown on its own.
+                // The transition into it, the part shown on its own, the way out.
                 if let Some(pc) = transition_piece(p, t, c, w, h, n) {
-                    for args in pc.inputs {
-                        push(&mut inputs, &mut n, args);
-                    }
-                    let filter = pc.filter.replace("[ta]", &format!("[ta{k}]")).replace("[tb]", &format!("[tb{k}]"));
-                    fl.push(format!("{filter},setpts=PTS+{}/TB[tr{k}]", f(pc.start)));
-                    fl.push(format!(
-                        "[{cur}][tr{k}]overlay=x=0:y=0:eof_action=pass:enable='between(t,{},{})'[vtr{k}]",
-                        f(pc.start),
-                        f(pc.start + pc.duration - 0.5 / FPS)
-                    ));
-                    cur = format!("vtr{k}");
+                    cur = add_piece(pc, &format!("{k}"), &cur, &mut inputs, &mut n, &mut fl);
                 }
                 let (from, to) = t.solo_part(c);
                 if to - from >= 1.0 / FPS {
@@ -226,6 +249,9 @@ pub fn build(p: &Project, size: Option<(u32, u32)>, texts: &[TextOverlay], capti
                         f(c.start + to - 0.5 / FPS)
                     ));
                     cur = format!("v{k}");
+                }
+                if let Some(pc) = out_piece(p, t, c, w, h, n) {
+                    cur = add_piece(pc, &format!("o{k}"), &cur, &mut inputs, &mut n, &mut fl);
                 }
                 k += 1;
             }
