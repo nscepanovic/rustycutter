@@ -4,6 +4,12 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-26
+
+First release with apps to download, for Apple Silicon (M1 and newer) and Intel Macs.
+
+Download `apple-silicon` for M1 and newer or `intel` for Intel Macs, unzip and move Rusty Cutter to Applications. It needs ffmpeg (`brew install ffmpeg`) and macOS 15 or newer. The app is not notarized by Apple yet: the first time, open it, then go to System Settings > Privacy & Security and click **Open Anyway**.
+
 ### Added
 
 - Transitions between video clips: 58 dissolves, iris shapes, slides and wipes, with their length, placed before, on or after the cut. Set from either clip; the timeline length stays the same. A clip on an upper track with nothing next to it blends with the tracks below around its start and its end.
@@ -13,7 +19,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [0.1.0] - 2026-12-25
 
-First public release.
+First public release, on crates.io only.
 
 ### Added
 
@@ -30,5 +36,6 @@ First public release.
 - Export MP4 up to 4K in 16:9, 9:16, 1:1, 4:3 or the video's own shape.
 - Builds for Apple Silicon and Intel Macs.
 
-[Unreleased]: ../../compare/v0.1.0...HEAD
-[0.1.0]: ../../releases/tag/v0.1.0
+[Unreleased]: ../../compare/v0.2.0...HEAD
+[0.2.0]: ../../releases/tag/v0.2.0
+[0.1.0]: https://crates.io/crates/rustycutter/0.1.0
