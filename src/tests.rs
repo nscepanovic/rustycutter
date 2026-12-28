@@ -737,3 +737,73 @@ fn all_captions_move_together_and_not_before_zero() {
     assert_eq!((back[0].start, back[2].start), (0.0, 4.0), "stops at the start of the timeline");
     assert!(crate::captions::shift_all(&[], 1.0).is_empty());
 }
+
+#[test]
+fn clips_play_from_a_tenth_to_sixteen_times_speed_with_sound() {
+    let dir = std::env::temp_dir().join("rustycutter-test-speed");
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("v.mp4");
+    ff(&["-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=8", "-f", "lavfi", "-i", "sine=f=440:d=8", "-shortest", &f.to_string_lossy()]);
+    for (speed, src, want) in [(16.0, 8.0, 0.5), (0.1, 0.3, 3.0)] {
+        let mut p = Project::default();
+        let id = p.new_id();
+        p.media.push(media::probe(&f, id).unwrap());
+        let clip = p.place_media(id, 0.0, None).unwrap();
+        for c in p.linked(clip) {
+            let x = p.clip_mut(c).unwrap();
+            x.src_out = src;
+            x.speed = speed;
+        }
+        assert!((p.duration() - want).abs() < 1e-9, "{speed}x: {}", p.duration());
+        let file = dir.join(format!("out-{speed}.mp4"));
+        let state = crate::export::start(p.clone(), 180, file.clone());
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            match &*state.lock().unwrap() {
+                crate::export::ExportState::Running(_) => continue,
+                crate::export::ExportState::Failed(e) => panic!("{speed}x: {e}"),
+                crate::export::ExportState::Done(_) => break,
+            }
+        }
+        let m = media::probe(&file, 9).unwrap();
+        assert!(m.has_audio, "{speed}x keeps its sound");
+        assert!((m.duration - want).abs() < 0.15, "{speed}x export is {} s, want {want}", m.duration);
+    }
+}
+
+#[test]
+fn top_video_hides_the_one_under_it_from_the_first_frame_and_across_cuts() {
+    let dir = std::env::temp_dir().join("rustycutter-test-stack");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut p = Project::default();
+    for (n, color) in [("red.mp4", "red"), ("blue.mp4", "blue")] {
+        let f = dir.join(n);
+        ff(&["-f", "lavfi", "-i", &format!("color=c={color}:s=320x180:r=30:d=4"), &f.to_string_lossy()]);
+        let id = p.new_id();
+        p.media.push(media::probe(&f, id).unwrap());
+    }
+    let (red, blue) = (p.media[0].id, p.media[1].id);
+    let v1 = p.add_track(TrackKind::Video);
+    let v2 = p.add_track(TrackKind::Video);
+    p.tracks[v1].clips = vec![Clip::new(p.new_id(), red, 0.0, 4.0)];
+    // Blue on top for the whole time, cut in two at 1.5 s.
+    let mut b2 = Clip::new(p.new_id(), blue, 1.5, 4.0);
+    b2.src_in = 1.5;
+    p.tracks[v2].clips = vec![Clip::new(p.new_id(), blue, 0.0, 1.5), b2];
+    let (w, h) = p.aspect.size(180);
+    for t0 in [0.0, 1.0] {
+        let mut pb = crate::player::Playback::start(p.clone(), t0, w, h, None);
+        let mut shown = 0;
+        while pb.now() < 2.5 {
+            for (i, fr) in pb.poll().into_iter().enumerate() {
+                let Some(fr) = fr else { continue };
+                if i == 1 {
+                    assert!(!fr.rgba.is_empty(), "from {t0}: the top track went empty at {:.3}", fr.t);
+                    shown += 1;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(shown > 20, "from {t0}: only {shown} top frames");
+    }
+}
