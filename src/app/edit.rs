@@ -205,7 +205,21 @@ impl App {
                             ui.add(egui::Slider::new(&mut d, 0.5..=60.0).text("Duration s"));
                             c.src_out = c.src_in + d;
                         } else {
-                            ui.add(egui::Slider::new(&mut c.speed, 0.25..=4.0).logarithmic(true).text("Speed"));
+                            ui.separator();
+                            ui.label("Speed");
+                            ui.horizontal_wrapped(|ui| {
+                                for x in [0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 8.0] {
+                                    if ui.selectable_label((c.speed - x).abs() < 1e-6, format!("{x}×")).clicked() {
+                                        c.speed = x;
+                                    }
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.add(egui::DragValue::new(&mut c.speed).range(0.1..=16.0).speed(0.01).max_decimals(2).suffix("×"))
+                                    .on_hover_text("How many times faster. Below 1 is slow motion. Drag or click to type.");
+                                ui.weak(format!("length {}", fmt_time(c.duration())));
+                            });
+                            ui.separator();
                         }
                         ui.label("Fades");
                         ui.add(egui::Slider::new(&mut c.fade_in, 0.0..=5.0).text("Fade in s"));
@@ -642,7 +656,10 @@ impl App {
                         if vis.width() <= 0.0 {
                             continue;
                         }
-                        let name = self.project.media(c.media).map(|m| m.name()).unwrap_or_default();
+                        let mut name = self.project.media(c.media).map(|m| m.name()).unwrap_or_default();
+                        if (c.speed - 1.0).abs() > 1e-6 {
+                            name = format!("{}× {name}", (c.speed * 100.0).round() / 100.0);
+                        }
                         if track.kind == TrackKind::Video {
                             lp.rect_filled(r, 4, C_VIDEO.gamma_multiply(dim));
                             self.paint_strip(&lp, vis, r, c.media, c.src_in, c.speed, zoom);

@@ -739,6 +739,39 @@ fn all_captions_move_together_and_not_before_zero() {
 }
 
 #[test]
+fn clips_play_from_a_tenth_to_sixteen_times_speed_with_sound() {
+    let dir = std::env::temp_dir().join("rustycutter-test-speed");
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = dir.join("v.mp4");
+    ff(&["-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=8", "-f", "lavfi", "-i", "sine=f=440:d=8", "-shortest", &f.to_string_lossy()]);
+    for (speed, src, want) in [(16.0, 8.0, 0.5), (0.1, 0.3, 3.0)] {
+        let mut p = Project::default();
+        let id = p.new_id();
+        p.media.push(media::probe(&f, id).unwrap());
+        let clip = p.place_media(id, 0.0, None).unwrap();
+        for c in p.linked(clip) {
+            let x = p.clip_mut(c).unwrap();
+            x.src_out = src;
+            x.speed = speed;
+        }
+        assert!((p.duration() - want).abs() < 1e-9, "{speed}x: {}", p.duration());
+        let file = dir.join(format!("out-{speed}.mp4"));
+        let state = crate::export::start(p.clone(), 180, file.clone());
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            match &*state.lock().unwrap() {
+                crate::export::ExportState::Running(_) => continue,
+                crate::export::ExportState::Failed(e) => panic!("{speed}x: {e}"),
+                crate::export::ExportState::Done(_) => break,
+            }
+        }
+        let m = media::probe(&file, 9).unwrap();
+        assert!(m.has_audio, "{speed}x keeps its sound");
+        assert!((m.duration - want).abs() < 0.15, "{speed}x export is {} s, want {want}", m.duration);
+    }
+}
+
+#[test]
 fn top_video_hides_the_one_under_it_from_the_first_frame_and_across_cuts() {
     let dir = std::env::temp_dir().join("rustycutter-test-stack");
     std::fs::create_dir_all(&dir).unwrap();
