@@ -160,6 +160,8 @@ pub struct App {
     audio_choice: Option<String>,
     /// Device the sink actually plays on.
     audio_dev: String,
+    /// When the output device was last checked during playback.
+    out_checked: Instant,
     /// Dragging a corner of the selected clip in the preview resizes it.
     clip_resize: bool,
     rec: Option<Recording>,
@@ -241,6 +243,7 @@ impl App {
             audio_out,
             audio_choice,
             audio_dev,
+            out_checked: Instant::now(),
             clip_resize: false,
             rec: None,
             speech: None,
@@ -581,16 +584,34 @@ impl App {
     /// Reopens the sound output if the wanted device changed (e.g. headset plugged in
     /// or a new system default).
     fn ensure_output(&mut self) {
-        let want = match &self.audio_choice {
-            Some(n) if output::names().contains(n) => Some(n.clone()),
-            _ => output::default_name(),
-        };
+        let want = self.wanted_output();
         if self.audio_out.is_none() || want.as_deref() != Some(self.audio_dev.as_str()) {
             self.audio_out = None;
             if let Some((s, n)) = output::open(want.as_deref()) {
                 self.audio_out = Some(s);
                 self.audio_dev = n;
             }
+        }
+    }
+
+    /// The chosen device when it is connected, else the system default.
+    fn wanted_output(&self) -> Option<String> {
+        match &self.audio_choice {
+            Some(n) if output::names().contains(n) => Some(n.clone()),
+            _ => output::default_name(),
+        }
+    }
+
+    /// During playback, moves the sound to the wanted device once a second
+    /// if it changed (headphones connected or a new system default).
+    fn follow_output(&mut self) {
+        if self.playback.is_none() || self.out_checked.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        self.out_checked = Instant::now();
+        if self.wanted_output().as_deref() != Some(self.audio_dev.as_str()) {
+            self.stop();
+            self.toggle_play();
         }
     }
 
@@ -631,6 +652,7 @@ impl App {
     fn tick_preview(&mut self, ctx: &egui::Context) {
         let n = crate::player::video_tracks(&self.project).len();
         self.layers.truncate(n);
+        self.follow_output();
         if let Some(pb) = &mut self.playback {
             let now = pb.now();
             let frames = pb.poll();
