@@ -43,7 +43,14 @@ pub fn open(name: Option<&str>) -> Option<(MixerDeviceSink, String)> {
     });
     let dev = chosen.or_else(|| host.default_output_device())?;
     let dev_name = dev.description().ok().map(|x| x.name().to_string()).unwrap_or_default();
-    let mut sink = rodio::DeviceSinkBuilder::from_device(dev).ok()?.open_stream().ok()?;
+    // rodio asks for ~50 ms of buffer (2048 frames), more than some Bluetooth
+    // headsets take (max 1024), so keep it inside the device's range.
+    let range = dev.default_output_config().ok().map(|c| *c.buffer_size());
+    let mut b = rodio::DeviceSinkBuilder::from_device(dev).ok()?;
+    if let Some(rodio::cpal::SupportedBufferSize::Range { min, max }) = range {
+        b = b.with_buffer_size(rodio::cpal::BufferSize::Fixed(2048u32.clamp(min, max)));
+    }
+    let mut sink = b.open_stream().ok()?;
     sink.log_on_drop(false);
     Some((sink, dev_name))
 }
