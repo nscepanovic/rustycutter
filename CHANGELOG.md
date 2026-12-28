@@ -4,6 +4,10 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- Clip speed presets from 0.5× to 8× and an exact value from 0.1× to 16×; the speed shows on the clip in the timeline.
+
 ## [0.2.0] - 2026-12-26
 
 First release with apps to download, for Apple Silicon (M1 and newer) and Intel Macs.
