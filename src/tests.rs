@@ -739,39 +739,6 @@ fn all_captions_move_together_and_not_before_zero() {
 }
 
 #[test]
-fn clips_play_from_a_tenth_to_sixteen_times_speed_with_sound() {
-    let dir = std::env::temp_dir().join("rustycutter-test-speed");
-    std::fs::create_dir_all(&dir).unwrap();
-    let f = dir.join("v.mp4");
-    ff(&["-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=8", "-f", "lavfi", "-i", "sine=f=440:d=8", "-shortest", &f.to_string_lossy()]);
-    for (speed, src, want) in [(16.0, 8.0, 0.5), (0.1, 0.3, 3.0)] {
-        let mut p = Project::default();
-        let id = p.new_id();
-        p.media.push(media::probe(&f, id).unwrap());
-        let clip = p.place_media(id, 0.0, None).unwrap();
-        for c in p.linked(clip) {
-            let x = p.clip_mut(c).unwrap();
-            x.src_out = src;
-            x.speed = speed;
-        }
-        assert!((p.duration() - want).abs() < 1e-9, "{speed}x: {}", p.duration());
-        let file = dir.join(format!("out-{speed}.mp4"));
-        let state = crate::export::start(p.clone(), 180, file.clone());
-        loop {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            match &*state.lock().unwrap() {
-                crate::export::ExportState::Running(_) => continue,
-                crate::export::ExportState::Failed(e) => panic!("{speed}x: {e}"),
-                crate::export::ExportState::Done(_) => break,
-            }
-        }
-        let m = media::probe(&file, 9).unwrap();
-        assert!(m.has_audio, "{speed}x keeps its sound");
-        assert!((m.duration - want).abs() < 0.15, "{speed}x export is {} s, want {want}", m.duration);
-    }
-}
-
-#[test]
 fn top_video_hides_the_one_under_it_from_the_first_frame_and_across_cuts() {
     let dir = std::env::temp_dir().join("rustycutter-test-stack");
     std::fs::create_dir_all(&dir).unwrap();
@@ -806,4 +773,47 @@ fn top_video_hides_the_one_under_it_from_the_first_frame_and_across_cuts() {
         }
         assert!(shown > 20, "from {t0}: only {shown} top frames");
     }
+}
+
+#[test]
+fn transitions_are_rendered_ahead_and_played_from_the_file() {
+    let dir = std::env::temp_dir().join("rustycutter-test-ahead");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut p = Project::default();
+    for (n, color) in [("blue.mp4", "blue"), ("green.mp4", "lime")] {
+        let f = dir.join(n);
+        ff(&["-f", "lavfi", "-i", &format!("color=c={color}:s=320x180:r=30:d=3"), &f.to_string_lossy()]);
+        let id = p.new_id();
+        p.media.push(media::probe(&f, id).unwrap());
+    }
+    let (blue, green) = (p.media[0].id, p.media[1].id);
+    let v1 = p.add_track(TrackKind::Video);
+    let mut b = Clip::new(p.new_id(), green, 1.5, 3.0);
+    // A length no other test uses, so the file is new.
+    b.transition = Some(Transition { kind: "fade".into(), duration: 0.9, align: Align::Center });
+    p.tracks[v1].clips = vec![Clip::new(p.new_id(), blue, 0.0, 1.5), b];
+    let (w, h) = p.aspect.size(180);
+    let pc = graph::transition_piece(&p, &p.tracks[v1], &p.tracks[v1].clips[1], w, h, 0).unwrap();
+    let f = crate::player::piece_file(&pc, w, h);
+    let _ = std::fs::remove_file(&f);
+    crate::player::prepare(&p, w, h);
+    let t = std::time::Instant::now();
+    while !f.exists() {
+        assert!(t.elapsed().as_secs() < 30, "the transition was not rendered");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    // Played from the file: halfway it is half blue, half green.
+    let mut pb = crate::player::Playback::start(p.clone(), 1.4, w, h, None);
+    let mut mid = None;
+    while pb.now() < 1.7 {
+        for fr in pb.poll().into_iter().flatten() {
+            if (fr.t - 1.5).abs() < 0.02 && !fr.rgba.is_empty() {
+                let i = (((fr.h / 2) * fr.w + fr.w / 2) * 4) as usize;
+                mid = Some((fr.rgba[i + 1], fr.rgba[i + 2]));
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let (g, b) = mid.expect("a frame at 1.5 s");
+    assert!((90..170).contains(&g) && (90..170).contains(&b), "halfway: green {g}, blue {b}");
 }

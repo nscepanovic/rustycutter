@@ -7,6 +7,7 @@ use rodio::buffer::SamplesBuffer;
 use rodio::mixer::Mixer;
 use rodio::Player;
 use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::num::NonZero;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -233,6 +234,93 @@ fn piece_decoder(pc: &graph::Piece, tail: &str) -> Option<Child> {
         .ok()
 }
 
+/// Where a piece rendered ahead for a w x h preview is kept.
+pub fn piece_file(pc: &graph::Piece, w: u32, h: u32) -> PathBuf {
+    use std::hash::{Hash, Hasher};
+    let mut k = std::collections::hash_map::DefaultHasher::new();
+    (&pc.inputs, &pc.filter, w, h).hash(&mut k);
+    pieces_dir().join(format!("{:016x}.mkv", k.finish()))
+}
+
+fn pieces_dir() -> PathBuf {
+    std::env::temp_dir().join("rustycutter-pieces")
+}
+
+fn file_decoder(f: &Path) -> Option<Child> {
+    Command::new("ffmpeg")
+        .args(["-v", "error", "-nostdin", "-i"])
+        .arg(f)
+        .args(["-an", "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()
+}
+
+/// Bumped by every `prepare`, so a worker with older work stops.
+static PREPARE_GEN: AtomicUsize = AtomicUsize::new(0);
+
+/// Renders the transitions of `p` for a w x h preview in the background, one
+/// at a time, so playback reads them from a file instead of decoding two
+/// videos at once (too slow for big camera files). Already rendered ones are
+/// skipped; a newer call takes over.
+pub fn prepare(p: &Project, w: u32, h: u32) {
+    let mut todo = vec![];
+    for ti in video_tracks(p) {
+        let track = &p.tracks[ti];
+        if track.off {
+            continue;
+        }
+        for c in &track.clips {
+            for pc in [graph::transition_piece(p, track, c, w, h, 0), graph::out_piece(p, track, c, w, h, 0)].into_iter().flatten() {
+                let f = piece_file(&pc, w, h);
+                if !f.exists() {
+                    todo.push((pc, f));
+                }
+            }
+        }
+    }
+    let gen = PREPARE_GEN.fetch_add(1, Ordering::Relaxed) + 1;
+    if todo.is_empty() {
+        return;
+    }
+    thread::spawn(move || {
+        let _ = std::fs::create_dir_all(pieces_dir());
+        // Pieces nobody played for a few days go.
+        let old = std::time::SystemTime::now() - Duration::from_secs(3 * 24 * 3600);
+        for e in std::fs::read_dir(pieces_dir()).into_iter().flatten().flatten() {
+            if e.metadata().and_then(|m| m.accessed()).map(|t| t < old).unwrap_or(false) {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+        for (pc, f) in todo {
+            if PREPARE_GEN.load(Ordering::Relaxed) != gen {
+                return;
+            }
+            if f.exists() {
+                continue;
+            }
+            let tmp = f.with_extension("part.mkv");
+            let ok = Command::new("ffmpeg")
+                .args(["-v", "error", "-nostdin", "-y"])
+                .args(pc.inputs.concat())
+                .args(["-filter_complex", &format!("{}[o]", pc.filter), "-map", "[o]"])
+                .args(["-an", "-c:v", "png", "-compression_level", "1", "-pix_fmt", "rgba"])
+                .arg(&tmp)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if ok {
+                let _ = std::fs::rename(&tmp, &f);
+            } else {
+                let _ = std::fs::remove_file(&tmp);
+            }
+        }
+    });
+}
+
 /// Frames of one video track from `t0` on, at each clip's own size and place
 /// in a w x h frame. Gaps send an empty frame.
 fn track_thread(p: Project, ti: usize, t0: f64, w: u32, h: u32, mut out: Out) {
@@ -296,7 +384,9 @@ fn play_piece(pc: &graph::Piece, t0: f64, w: u32, h: u32, out: &mut Out) -> bool
     if t0 >= pc.start + pc.duration {
         return true;
     }
-    let Some(mut child) = piece_decoder(pc, "") else { return false };
+    let cached = piece_file(pc, w, h);
+    let child = if cached.exists() { file_decoder(&cached) } else { piece_decoder(pc, "") };
+    let Some(mut child) = child else { return false };
     let mut rd = child.stdout.take().unwrap();
     let mut k = 0u64;
     loop {
