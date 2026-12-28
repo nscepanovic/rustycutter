@@ -737,3 +737,83 @@ fn all_captions_move_together_and_not_before_zero() {
     assert_eq!((back[0].start, back[2].start), (0.0, 4.0), "stops at the start of the timeline");
     assert!(crate::captions::shift_all(&[], 1.0).is_empty());
 }
+
+#[test]
+fn top_video_hides_the_one_under_it_from_the_first_frame_and_across_cuts() {
+    let dir = std::env::temp_dir().join("rustycutter-test-stack");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut p = Project::default();
+    for (n, color) in [("red.mp4", "red"), ("blue.mp4", "blue")] {
+        let f = dir.join(n);
+        ff(&["-f", "lavfi", "-i", &format!("color=c={color}:s=320x180:r=30:d=4"), &f.to_string_lossy()]);
+        let id = p.new_id();
+        p.media.push(media::probe(&f, id).unwrap());
+    }
+    let (red, blue) = (p.media[0].id, p.media[1].id);
+    let v1 = p.add_track(TrackKind::Video);
+    let v2 = p.add_track(TrackKind::Video);
+    p.tracks[v1].clips = vec![Clip::new(p.new_id(), red, 0.0, 4.0)];
+    // Blue on top for the whole time, cut in two at 1.5 s.
+    let mut b2 = Clip::new(p.new_id(), blue, 1.5, 4.0);
+    b2.src_in = 1.5;
+    p.tracks[v2].clips = vec![Clip::new(p.new_id(), blue, 0.0, 1.5), b2];
+    let (w, h) = p.aspect.size(180);
+    for t0 in [0.0, 1.0] {
+        let mut pb = crate::player::Playback::start(p.clone(), t0, w, h, None);
+        let mut shown = 0;
+        while pb.now() < 2.5 {
+            for (i, fr) in pb.poll().into_iter().enumerate() {
+                let Some(fr) = fr else { continue };
+                if i == 1 {
+                    assert!(!fr.rgba.is_empty(), "from {t0}: the top track went empty at {:.3}", fr.t);
+                    shown += 1;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(shown > 20, "from {t0}: only {shown} top frames");
+    }
+}
+
+#[test]
+fn transitions_are_rendered_ahead_and_played_from_the_file() {
+    let dir = std::env::temp_dir().join("rustycutter-test-ahead");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut p = Project::default();
+    for (n, color) in [("blue.mp4", "blue"), ("green.mp4", "lime")] {
+        let f = dir.join(n);
+        ff(&["-f", "lavfi", "-i", &format!("color=c={color}:s=320x180:r=30:d=3"), &f.to_string_lossy()]);
+        let id = p.new_id();
+        p.media.push(media::probe(&f, id).unwrap());
+    }
+    let (blue, green) = (p.media[0].id, p.media[1].id);
+    let v1 = p.add_track(TrackKind::Video);
+    let mut b = Clip::new(p.new_id(), green, 1.5, 3.0);
+    // A length no other test uses, so the file is new.
+    b.transition = Some(Transition { kind: "fade".into(), duration: 0.9, align: Align::Center });
+    p.tracks[v1].clips = vec![Clip::new(p.new_id(), blue, 0.0, 1.5), b];
+    let (w, h) = p.aspect.size(180);
+    let pc = graph::transition_piece(&p, &p.tracks[v1], &p.tracks[v1].clips[1], w, h, 0).unwrap();
+    let f = crate::player::piece_file(&pc, w, h);
+    let _ = std::fs::remove_file(&f);
+    crate::player::prepare(&p, w, h);
+    let t = std::time::Instant::now();
+    while !f.exists() {
+        assert!(t.elapsed().as_secs() < 30, "the transition was not rendered");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    // Played from the file: halfway it is half blue, half green.
+    let mut pb = crate::player::Playback::start(p.clone(), 1.4, w, h, None);
+    let mut mid = None;
+    while pb.now() < 1.7 {
+        for fr in pb.poll().into_iter().flatten() {
+            if (fr.t - 1.5).abs() < 0.02 && !fr.rgba.is_empty() {
+                let i = (((fr.h / 2) * fr.w + fr.w / 2) * 4) as usize;
+                mid = Some((fr.rgba[i + 1], fr.rgba[i + 2]));
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let (g, b) = mid.expect("a frame at 1.5 s");
+    assert!((90..170).contains(&g) && (90..170).contains(&b), "halfway: green {g}, blue {b}");
+}

@@ -129,6 +129,8 @@ pub struct App {
     gesture: bool,
     history_op: bool,
     sel: Sel,
+    /// When to render the transitions ahead for playback (after edits settle).
+    prepare_at: Option<Instant>,
     clipboard: Copied,
     playhead: f64,
     zoom: f32,
@@ -214,6 +216,7 @@ impl App {
             gesture: false,
             history_op: false,
             sel: Sel::None,
+            prepare_at: None,
             clipboard: Copied::None,
             playhead: 0.0,
             zoom: 60.0,
@@ -495,6 +498,7 @@ impl App {
         self.project = p;
         self.dir = Some(dir);
         self.screen = Screen::Project;
+        self.prepare_at = Some(Instant::now());
         self.tab = if self.project.media.is_empty() { Tab::Record } else { Tab::Edit };
     }
 
@@ -785,6 +789,15 @@ impl eframe::App for App {
                 self.stop();
             }
             self.scrub_dirty = true;
+            self.prepare_at = Some(Instant::now() + Duration::from_millis(800));
+        }
+        if self.prepare_at.is_some_and(|t| Instant::now() >= t) && !self.gesture {
+            self.prepare_at = None;
+            let (w, h) = self.preview_size();
+            crate::player::prepare(&self.project, w, h);
+        }
+        if let Some(t) = self.prepare_at {
+            ctx.request_repaint_after(t.saturating_duration_since(Instant::now()));
         }
         let pointer_down = ctx.input(|i| i.pointer.any_down());
         if !pointer_down && !ctx.wants_keyboard_input() {

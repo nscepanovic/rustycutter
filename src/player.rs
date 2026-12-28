@@ -7,9 +7,10 @@ use rodio::buffer::SamplesBuffer;
 use rodio::mixer::Mixer;
 use rodio::Player;
 use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::num::NonZero;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -62,6 +63,10 @@ pub struct Playback {
     created: Instant,
     audio_start: Arc<Mutex<Option<Instant>>>,
     player: Option<Arc<Player>>,
+    /// Video tracks that have their first picture ready. The clock waits for
+    /// all of them, so a slow track never shows what is under it.
+    ready: Arc<AtomicUsize>,
+    video_start: Option<Instant>,
 }
 
 /// Indexes of the video tracks, bottom layer first.
@@ -72,37 +77,49 @@ pub fn video_tracks(p: &Project) -> Vec<usize> {
 impl Playback {
     pub fn start(p: Project, t0: f64, w: u32, h: u32, mixer: Option<&Mixer>) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
+        let ready = Arc::new(AtomicUsize::new(0));
         let mut layers = vec![];
         for ti in video_tracks(&p) {
             let (tx, rx) = mpsc::sync_channel(8);
             layers.push(FrameQueue { rx, pending: None });
             if p.tracks[ti].off {
                 let _ = tx.try_send(hidden(t0));
+                ready.fetch_add(1, Ordering::Relaxed);
                 continue;
             }
             let p = p.clone();
-            let stop = stop.clone();
-            thread::spawn(move || track_thread(p, ti, t0, w, h, tx, stop));
+            let out = Out { tx, stop: stop.clone(), ready: Some(ready.clone()), gap: None };
+            thread::spawn(move || track_thread(p, ti, t0, w, h, out));
         }
+        let tracks = layers.len();
         let audio_start = Arc::new(Mutex::new(None));
         let player = mixer.map(|m| Arc::new(Player::connect_new(m)));
         if let Some(pl) = &player {
             let pl = pl.clone();
             let stop = stop.clone();
             let started = audio_start.clone();
-            thread::spawn(move || audio_thread(p, t0, pl, stop, started));
+            let ready = ready.clone();
+            thread::spawn(move || audio_thread(p, t0, pl, stop, started, ready, tracks));
         }
-        Self { t0, layers, stop, created: Instant::now(), audio_start, player }
+        Self { t0, layers, stop, created: Instant::now(), audio_start, player, ready, video_start: None }
     }
 
-    /// Current timeline time. Waits briefly for audio so both start together.
-    pub fn now(&self) -> f64 {
+    fn video_ready(&self) -> bool {
+        self.ready.load(Ordering::Relaxed) >= self.layers.len() || self.created.elapsed() > READY_WAIT
+    }
+
+    /// Current timeline time. Starts once every video track has its first
+    /// picture, and waits briefly for audio so both start together.
+    pub fn now(&mut self) -> f64 {
         if let Some(s) = *self.audio_start.lock().unwrap() {
             return self.t0 + s.elapsed().as_secs_f64();
         }
+        if !self.video_ready() {
+            return self.t0;
+        }
+        let vs = *self.video_start.get_or_insert_with(Instant::now);
         let wait = if self.player.is_some() { 0.4 } else { 0.0 };
-        let e = self.created.elapsed().as_secs_f64() - wait;
-        self.t0 + e.max(0.0)
+        self.t0 + (vs.elapsed().as_secs_f64() - wait).max(0.0)
     }
 
     /// Per video track, the latest frame due by now, if a new one is due.
@@ -123,6 +140,53 @@ impl Drop for Playback {
 
 fn hidden(t: f64) -> VFrame {
     VFrame { t, w: 0, h: 0, x: 0, y: 0, rgba: vec![] }
+}
+
+/// The longest the clock waits for a slow track's first picture.
+const READY_WAIT: Duration = Duration::from_secs(3);
+
+/// Where one track's frames go.
+struct Out {
+    tx: SyncSender<VFrame>,
+    stop: Arc<AtomicBool>,
+    /// Counted once, at the track's first picture.
+    ready: Option<Arc<AtomicUsize>>,
+    /// Nothing shows from this time on, unless a picture follows right away.
+    gap: Option<f64>,
+}
+
+impl Out {
+    /// Sends a picture, first the pending empty frame if there is time
+    /// between them; false when playback stopped.
+    fn frame(&mut self, fr: VFrame) -> bool {
+        if let Some(g) = self.gap.take() {
+            if fr.t > g + 0.5 / FPS && !send(&self.tx, hidden(g), &self.stop) {
+                return false;
+            }
+        }
+        if !send(&self.tx, fr, &self.stop) {
+            return false;
+        }
+        if let Some(r) = self.ready.take() {
+            r.fetch_add(1, Ordering::Relaxed);
+        }
+        true
+    }
+
+    /// Nothing shows from `t` on.
+    fn hide(&mut self, t: f64) {
+        self.gap = Some(t);
+    }
+
+    /// Sends what is still pending at the end of the track.
+    fn finish(mut self) {
+        if let Some(g) = self.gap.take() {
+            let _ = send(&self.tx, hidden(g), &self.stop);
+        }
+        if let Some(r) = self.ready.take() {
+            r.fetch_add(1, Ordering::Relaxed);
+        }
+    }
 }
 
 fn send(tx: &SyncSender<VFrame>, mut fr: VFrame, stop: &AtomicBool) -> bool {
@@ -170,14 +234,106 @@ fn piece_decoder(pc: &graph::Piece, tail: &str) -> Option<Child> {
         .ok()
 }
 
-/// Frames of one video track from `t0` on, at each clip's own size and place
-/// in a w x h frame. Gaps send an empty frame.
-fn track_thread(p: Project, ti: usize, t0: f64, w: u32, h: u32, tx: SyncSender<VFrame>, stop: Arc<AtomicBool>) {
-    let mut clips: Vec<Clip> = p.tracks[ti].clips.iter().filter(|c| c.end() > t0).cloned().collect();
-    clips.sort_by(|a, b| a.start.total_cmp(&b.start));
-    if !send(&tx, hidden(t0), &stop) {
+/// Where a piece rendered ahead for a w x h preview is kept.
+pub fn piece_file(pc: &graph::Piece, w: u32, h: u32) -> PathBuf {
+    use std::hash::{Hash, Hasher};
+    let mut k = std::collections::hash_map::DefaultHasher::new();
+    (&pc.inputs, &pc.filter, w, h).hash(&mut k);
+    pieces_dir().join(format!("{:016x}.mkv", k.finish()))
+}
+
+fn pieces_dir() -> PathBuf {
+    std::env::temp_dir().join("rustycutter-pieces")
+}
+
+fn file_decoder(f: &Path) -> Option<Child> {
+    Command::new("ffmpeg")
+        .args(["-v", "error", "-nostdin", "-i"])
+        .arg(f)
+        .args(["-an", "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()
+}
+
+/// Bumped by every `prepare`, so a worker with older work stops.
+static PREPARE_GEN: AtomicUsize = AtomicUsize::new(0);
+
+/// Renders the transitions of `p` for a w x h preview in the background, one
+/// at a time, so playback reads them from a file instead of decoding two
+/// videos at once (too slow for big camera files). Already rendered ones are
+/// skipped; a newer call takes over.
+pub fn prepare(p: &Project, w: u32, h: u32) {
+    let mut todo = vec![];
+    for ti in video_tracks(p) {
+        let track = &p.tracks[ti];
+        if track.off {
+            continue;
+        }
+        for c in &track.clips {
+            for pc in [graph::transition_piece(p, track, c, w, h, 0), graph::out_piece(p, track, c, w, h, 0)].into_iter().flatten() {
+                let f = piece_file(&pc, w, h);
+                if !f.exists() {
+                    todo.push((pc, f));
+                }
+            }
+        }
+    }
+    let gen = PREPARE_GEN.fetch_add(1, Ordering::Relaxed) + 1;
+    if todo.is_empty() {
         return;
     }
+    thread::spawn(move || {
+        let _ = std::fs::create_dir_all(pieces_dir());
+        // Pieces nobody played for a few days go.
+        let old = std::time::SystemTime::now() - Duration::from_secs(3 * 24 * 3600);
+        for e in std::fs::read_dir(pieces_dir()).into_iter().flatten().flatten() {
+            if e.metadata().and_then(|m| m.accessed()).map(|t| t < old).unwrap_or(false) {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+        for (pc, f) in todo {
+            if PREPARE_GEN.load(Ordering::Relaxed) != gen {
+                return;
+            }
+            if f.exists() {
+                continue;
+            }
+            let tmp = f.with_extension("part.mkv");
+            let ok = Command::new("ffmpeg")
+                .args(["-v", "error", "-nostdin", "-y"])
+                .args(pc.inputs.concat())
+                .args(["-filter_complex", &format!("{}[o]", pc.filter), "-map", "[o]"])
+                .args(["-an", "-c:v", "png", "-compression_level", "1", "-pix_fmt", "rgba"])
+                .arg(&tmp)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if ok {
+                let _ = std::fs::rename(&tmp, &f);
+            } else {
+                let _ = std::fs::remove_file(&tmp);
+            }
+        }
+    });
+}
+
+/// Frames of one video track from `t0` on, at each clip's own size and place
+/// in a w x h frame. Gaps send an empty frame.
+fn track_thread(p: Project, ti: usize, t0: f64, w: u32, h: u32, mut out: Out) {
+    if track_frames(&p, ti, t0, w, h, &mut out) {
+        out.finish();
+    }
+}
+
+/// False when playback stopped.
+fn track_frames(p: &Project, ti: usize, t0: f64, w: u32, h: u32, out: &mut Out) -> bool {
+    let mut clips: Vec<Clip> = p.tracks[ti].clips.iter().filter(|c| c.end() > t0).cloned().collect();
+    clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+    out.hide(t0);
     for c in clips {
         let Some(m) = p.media(c.media) else { continue };
         if m.kind == MediaKind::Audio {
@@ -185,9 +341,9 @@ fn track_thread(p: Project, ti: usize, t0: f64, w: u32, h: u32, tx: SyncSender<V
         }
         let track = &p.tracks[ti];
         // The transition into it, as whole frames.
-        if let Some(pc) = graph::transition_piece(&p, track, &c, w, h, 0) {
-            if !play_piece(&pc, t0, w, h, &tx, &stop) {
-                return;
+        if let Some(pc) = graph::transition_piece(p, track, &c, w, h, 0) {
+            if !play_piece(&pc, t0, w, h, out) {
+                return false;
             }
         }
         // Then the part shown on its own, up to the next transition.
@@ -196,44 +352,46 @@ fn track_thread(p: Project, ti: usize, t0: f64, w: u32, h: u32, tx: SyncSender<V
         let frames = ((to - o) * FPS).round() as i64;
         if frames > 0 {
             let (cw, ch, x, y) = c.place(m, w, h);
-            let Some(mut child) = decoder(&c, m, cw, ch, o) else { return };
-            let mut out = child.stdout.take().unwrap();
+            let Some(mut child) = decoder(&c, m, cw, ch, o) else { return false };
+            let mut rd = child.stdout.take().unwrap();
             for k in 0..frames {
                 let mut buf = vec![0u8; (cw * ch * 4) as usize];
-                if out.read_exact(&mut buf).is_err() {
+                if rd.read_exact(&mut buf).is_err() {
                     break;
                 }
                 let t = c.start + o + k as f64 / FPS;
-                if !send(&tx, VFrame { t, w: cw, h: ch, x, y, rgba: buf }, &stop) {
+                if !out.frame(VFrame { t, w: cw, h: ch, x, y, rgba: buf }) {
                     kill(child);
-                    return;
+                    return false;
                 }
             }
             kill(child);
         }
-        if !send(&tx, hidden(c.start + to), &stop) {
-            return;
-        }
+        out.hide(c.start + to);
         // The way out when nothing follows it.
-        if let Some(pc) = graph::out_piece(&p, track, &c, w, h, 0) {
-            if !play_piece(&pc, t0, w, h, &tx, &stop) || !send(&tx, hidden(pc.start + pc.duration), &stop) {
-                return;
+        if let Some(pc) = graph::out_piece(p, track, &c, w, h, 0) {
+            if !play_piece(&pc, t0, w, h, out) {
+                return false;
             }
+            out.hide(pc.start + pc.duration);
         }
     }
+    true
 }
 
 /// Sends the frames of a piece from `t0` on; false when playback stopped.
-fn play_piece(pc: &graph::Piece, t0: f64, w: u32, h: u32, tx: &SyncSender<VFrame>, stop: &Arc<AtomicBool>) -> bool {
+fn play_piece(pc: &graph::Piece, t0: f64, w: u32, h: u32, out: &mut Out) -> bool {
     if t0 >= pc.start + pc.duration {
         return true;
     }
-    let Some(mut child) = piece_decoder(pc, "") else { return false };
-    let mut out = child.stdout.take().unwrap();
+    let cached = piece_file(pc, w, h);
+    let child = if cached.exists() { file_decoder(&cached) } else { piece_decoder(pc, "") };
+    let Some(mut child) = child else { return false };
+    let mut rd = child.stdout.take().unwrap();
     let mut k = 0u64;
     loop {
         let mut buf = vec![0u8; (w * h * 4) as usize];
-        if out.read_exact(&mut buf).is_err() {
+        if rd.read_exact(&mut buf).is_err() {
             break;
         }
         let t = pc.start + k as f64 / FPS;
@@ -241,7 +399,7 @@ fn play_piece(pc: &graph::Piece, t0: f64, w: u32, h: u32, tx: &SyncSender<VFrame
         if t < t0 - 0.5 / FPS {
             continue;
         }
-        if !send(tx, VFrame { t, w, h, x: 0, y: 0, rgba: buf }, stop) {
+        if !out.frame(VFrame { t, w, h, x: 0, y: 0, rgba: buf }) {
             kill(child);
             return false;
         }
@@ -256,6 +414,8 @@ fn audio_thread(
     player: Arc<Player>,
     stop: Arc<AtomicBool>,
     started: Arc<Mutex<Option<Instant>>>,
+    ready: Arc<AtomicUsize>,
+    tracks: usize,
 ) {
     let g = graph::build(&p, None, &[], None);
     let child = Command::new("ffmpeg")
@@ -287,6 +447,13 @@ fn audio_thread(
             .chunks_exact(4)
             .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
             .collect();
+        if first {
+            // Sound starts with the pictures.
+            let t = Instant::now();
+            while ready.load(Ordering::Relaxed) < tracks && t.elapsed() < READY_WAIT && !stop.load(Ordering::Relaxed) {
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
         player.append(SamplesBuffer::new(
             NonZero::new(2).unwrap(),
             NonZero::new(48000).unwrap(),
