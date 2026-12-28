@@ -3,7 +3,7 @@ use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-const IMAGE_EXT: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "heic"];
+const IMAGE_EXT: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "heic", "gif"];
 
 pub fn probe(path: &Path, id: u64) -> Result<MediaItem, String> {
     let out = Command::new("ffprobe")

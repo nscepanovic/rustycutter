@@ -31,11 +31,28 @@ pub struct Graph {
 }
 
 /// Input args for a clip, starting `offset` seconds (timeline) into it.
+/// `len` seconds of a picture. A GIF plays over and over; a still GIF is
+/// one frame repeated.
+fn image_input(m: &MediaItem, offset: f64, len: f64) -> Vec<String> {
+    let path = m.path.to_string_lossy().to_string();
+    let gif = m.path.extension().map(|e| e.eq_ignore_ascii_case("gif")).unwrap_or(false);
+    let repeat: [&str; 2] = if gif { ["-stream_loop", "-1"] } else { ["-loop", "1"] };
+    let mut v: Vec<String> = repeat.iter().map(|s| s.to_string()).collect();
+    if gif {
+        // Where in its loop the GIF is `offset` seconds in.
+        v.extend(["-ss".into(), f(offset.max(0.0))]);
+    } else {
+        v.extend(["-framerate".into(), f(FPS)]);
+    }
+    v.extend(["-t".into(), f(len), "-i".into(), path]);
+    v
+}
+
 pub fn clip_input(c: &Clip, m: &MediaItem, offset: f64) -> Vec<String> {
     let path = m.path.to_string_lossy().to_string();
     let rest = (c.duration() - offset).max(0.01);
     match m.kind {
-        MediaKind::Image => vec!["-loop".into(), "1".into(), "-framerate".into(), f(FPS), "-t".into(), f(rest), "-i".into(), path],
+        MediaKind::Image => image_input(m, offset, rest),
         _ => vec!["-ss".into(), f(c.src_in + offset * c.speed), "-t".into(), f(rest * c.speed), "-i".into(), path],
     }
 }
@@ -87,7 +104,7 @@ fn stretch(c: &Clip, m: &MediaItem, o: f64, len: f64, w: u32, h: u32, input: usi
     let path = m.path.to_string_lossy().to_string();
     let (cw, ch, x, y) = c.place(m, w, h);
     if m.kind == MediaKind::Image {
-        let args = vec!["-loop".into(), "1".into(), "-framerate".into(), f(FPS), "-t".into(), f(len), "-i".into(), path];
+        let args = image_input(m, o, len);
         let chain = format!("[{input}:v]{}{}[{label}]", video_chain(c, m, cw, ch, o.max(0.0)), onto_frame(cw, ch, x, y, w, h));
         return (args, chain);
     }

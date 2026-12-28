@@ -129,6 +129,8 @@ pub struct App {
     gesture: bool,
     history_op: bool,
     sel: Sel,
+    /// Clips picked together with ⌘ or ⇧ click; they move and delete as one.
+    picked: Vec<u64>,
     clipboard: Copied,
     playhead: f64,
     zoom: f32,
@@ -214,6 +216,7 @@ impl App {
             gesture: false,
             history_op: false,
             sel: Sel::None,
+            picked: vec![],
             clipboard: Copied::None,
             playhead: 0.0,
             zoom: 60.0,
@@ -395,9 +398,70 @@ impl App {
         self.project.clip_locked(id)
     }
 
+    /// The selected clip, or every picked clip when it is one of them.
+    fn selected_clips(&self) -> Vec<u64> {
+        match self.sel {
+            Sel::Clip(id) if self.picked.contains(&id) => self.picked.clone(),
+            Sel::Clip(id) => vec![id],
+            _ => vec![],
+        }
+    }
+
+    /// ⌘ or ⇧ click: adds a clip to the picked ones, or takes it out.
+    fn pick(&mut self, id: u64) {
+        if self.picked.is_empty() {
+            if let Sel::Clip(cur) = self.sel {
+                self.picked.push(cur);
+            }
+        }
+        if let Some(i) = self.picked.iter().position(|&c| c == id) {
+            self.picked.remove(i);
+            self.sel = self.picked.last().map(|&c| Sel::Clip(c)).unwrap_or(Sel::None);
+        } else {
+            self.picked.push(id);
+            self.sel = Sel::Clip(id);
+        }
+    }
+
+    /// Moves the selected clips so the first starts at the playhead.
+    fn move_to_playhead(&mut self) {
+        let ids = self.selected_clips();
+        self.project.move_clips_to(&ids, self.playhead);
+        self.scrub_dirty = true;
+    }
+
+    /// Puts a video, picture or GIF over what plays at the playhead, small in
+    /// a corner, like the camera when recording.
+    fn add_on_top(&mut self, media_id: u64) {
+        let t = self.playhead;
+        let p = &self.project;
+        let vt = crate::player::video_tracks(p);
+        let top = vt.iter().rposition(|&i| p.tracks[i].clips.iter().any(|c| c.start <= t + 1e-6 && t < c.end() - 1e-6));
+        let ti = match top {
+            Some(k) => Some(vt.get(k + 1).copied().unwrap_or_else(|| self.project.add_track(TrackKind::Video))),
+            None => None,
+        };
+        let Some(id) = self.place_media(media_id, t, ti) else { return };
+        if top.is_some() {
+            if let Some(c) = self.project.clip_mut(id) {
+                c.scale = 0.35;
+                c.x = 0.82;
+                c.y = 0.76;
+            }
+            self.say("Added over the video. Drag it in the preview, pull a corner to resize.");
+        }
+        self.picked.clear();
+        self.scrub_dirty = true;
+    }
+
     fn delete_selected(&mut self) {
         match self.sel {
-            Sel::Clip(id) => self.project.delete_clip(id),
+            Sel::Clip(_) => {
+                for id in self.selected_clips() {
+                    self.project.delete_clip(id);
+                }
+                self.picked.clear();
+            }
             Sel::Text(id) if !self.project.texts_locked => self.project.texts.retain(|c| c.id != id),
             Sel::Media(id) => {
                 self.project.remove_media(id);
