@@ -125,7 +125,7 @@ impl App {
                     title(ui, "Properties");
                     ui.weak("Select a clip or text on the timeline.");
                     ui.add_space(12.0);
-                    ui.weak("Space play/pause\nS split the selected clip\n⇧S split everything at the playhead\n⌫ delete\n⌘Z undo, ⇧⌘Z redo\n← → frame step (⇧ 1 s)");
+                    ui.weak("Space play/pause\nS split the selected clip\n⇧S split everything at the playhead\n⌫ delete\n⌘ or ⇧ click: pick more clips\n⌘Z undo, ⇧⌘Z redo\n← → frame step (⇧ 1 s)");
                 }
                 Sel::Media(id) => {
                     let Some(m) = self.project.media(id).cloned() else { return };
@@ -137,6 +137,11 @@ impl App {
                     }
                     if ui.button("Add at the playhead").on_hover_text("Goes on the first track with room").clicked() {
                         self.place_media(id, self.playhead, None);
+                    }
+                    if m.kind != MediaKind::Audio
+                        && ui.button("Put over the video").on_hover_text("At the playhead, small in a corner, on the track above").clicked()
+                    {
+                        self.add_on_top(id);
                     }
                     if ui.button("Remove from project").clicked() {
                         self.delete_selected();
@@ -171,6 +176,16 @@ impl App {
                         ui.label(m.name());
                     }
                     ui.weak(format!("{label}  ·  starts {}  ·  length {}", fmt_time(c.start), fmt_time(c.duration())));
+                    let n = self.selected_clips().len();
+                    if n > 1 {
+                        ui.label(RichText::new(format!("{n} clips picked. They move together.")).color(theme::YELLOW));
+                    }
+                    let tip = if n > 1 { "The first picked clip starts at the playhead, the rest keep their spacing" } else { "Starts at the playhead; clips behind it move back to make room" };
+                    if ui.add_enabled(!locked, egui::Button::new(if n > 1 { "Move them to the playhead" } else { "Move to the playhead" })).on_hover_text(tip).clicked() {
+                        self.move_to_playhead();
+                        return;
+                    }
+                    ui.weak("⌘ or ⇧ click more clips to move them together.");
                     if locked {
                         ui.colored_label(theme::YELLOW, format!("{label} is locked. Unlock it on the timeline to change this clip."));
                     }
@@ -275,6 +290,7 @@ impl App {
                     c.fade_in = c.fade_in.min(c.duration());
                     c.fade_out = c.fade_out.min(c.duration());
                     let speed_changed = c.speed != c0.speed;
+                    let longer = c.duration() > c0.duration() + 1e-6;
                     if c != c0 {
                         if let Some(x) = self.project.clip_mut(id) {
                             *x = c.clone();
@@ -290,6 +306,11 @@ impl App {
                     if let (Some(s), Some(v)) = (sound, vol) {
                         if let Some(x) = self.project.clip_mut(s) {
                             x.volume = v;
+                        }
+                    }
+                    if longer {
+                        for l in self.project.linked(id) {
+                            self.project.push_behind(l, 0);
                         }
                     }
                     if unlink {
@@ -634,10 +655,8 @@ impl App {
 
         // Clips.
         let mut hits: Vec<(Rect, Hit)> = vec![];
-        let sel_links = match self.sel {
-            Sel::Clip(id) => self.project.linked(id),
-            _ => vec![],
-        };
+        let picked = self.selected_clips();
+        let sel_links: Vec<u64> = picked.iter().flat_map(|&id| self.project.linked(id)).collect();
         let pages = crate::captions::pages(&self.project.captions, self.project.caption_style.words);
         for (row, rr) in &row_rects {
             let inner = |s: f64, e: f64| {
@@ -702,7 +721,7 @@ impl App {
                                 Color32::WHITE,
                             );
                         }
-                        if self.sel == Sel::Clip(c.id) {
+                        if self.sel == Sel::Clip(c.id) || picked.contains(&c.id) {
                             lp.rect_stroke(r, 4, Stroke::new(2.0_f32, C_SEL), StrokeKind::Inside);
                         } else if sel_links.contains(&c.id) {
                             lp.rect_stroke(r, 4, Stroke::new(1.0_f32, C_SEL.gamma_multiply(0.7)), StrokeKind::Inside);
@@ -814,7 +833,11 @@ impl App {
         if resp.clicked() {
             if let Some(pos) = pointer.filter(|p| p.x >= lane_x0 && !bar.expand(3.0).contains(*p)) {
                 match hit_test(pos).filter(|_| !ruler.contains(pos)) {
-                    Some(Hit::Clip(id, _)) => self.sel = Sel::Clip(id),
+                    Some(Hit::Clip(id, _)) if ui.input(|i| i.modifiers.command || i.modifiers.shift) => self.pick(id),
+                    Some(Hit::Clip(id, _)) => {
+                        self.picked.clear();
+                        self.sel = Sel::Clip(id);
+                    }
                     Some(Hit::Text(i, _)) => self.sel = Sel::Text(self.project.texts[i].id),
                     Some(Hit::Caption(..)) => {
                         self.sel = Sel::Captions;
@@ -843,8 +866,16 @@ impl App {
                 } else {
                     match hit_test(pos).filter(|_| !ruler.contains(pos)) {
                         Some(Hit::Clip(id, zone)) => {
+                            if !(zone == Zone::Body && self.picked.contains(&id)) {
+                                self.picked.clear();
+                            }
                             self.sel = Sel::Clip(id);
-                            let orig = self.project.linked(id).into_iter().filter_map(|c| self.project.clip(c).cloned()).collect();
+                            let mut orig: Vec<Clip> = vec![];
+                            for c in self.selected_clips().into_iter().flat_map(|c| self.project.linked(c)) {
+                                if !orig.iter().any(|o| o.id == c) {
+                                    orig.extend(self.project.clip(c).cloned());
+                                }
+                            }
                             Drag::Clip { id, x0, zone, orig }
                         }
                         Some(Hit::Text(idx, zone)) => {
@@ -903,6 +934,19 @@ impl App {
             }
         }
         if resp.drag_stopped() {
+            // Clips on one track never cover each other.
+            if let Drag::Clip { id, zone, orig, .. } = &self.drag {
+                let ids: Vec<u64> = orig.iter().map(|c| c.id).collect();
+                match zone {
+                    Zone::Body => self.project.fit_clips(&ids),
+                    Zone::Right => {
+                        for i in self.project.linked(*id) {
+                            self.project.push_behind(i, 0);
+                        }
+                    }
+                    Zone::Left => {}
+                }
+            }
             self.drag = Drag::None;
             self.scrub_dirty = true;
         }
@@ -994,20 +1038,22 @@ impl App {
                     let m = p.media(o.media).cloned();
                     let is_image = m.as_ref().map(|m| m.kind == MediaKind::Image).unwrap_or(false);
                     let max = m.map(|m| m.duration).unwrap_or(0.0);
+                    // Pulling the left edge stops at the clip before it.
+                    let lo = p.earliest_start(ti, o.id, o.start);
                     let Some(c) = p.clip_mut(o.id) else { continue };
                     match zone {
                         Zone::Body => c.start = o.start + dt,
                         Zone::Left if is_image => {
-                            let d = dt.clamp(-o.start, o.duration() - 0.2);
+                            let d = dt.clamp(lo - o.start, o.duration() - 0.2);
                             c.start = o.start + d;
                             c.src_out = o.src_out - d;
                         }
                         Zone::Left => {
                             c.src_in = (o.src_in + dt * o.speed).clamp(0.0, o.src_out - 0.1);
                             c.start = o.start + (c.src_in - o.src_in) / o.speed;
-                            if c.start < 0.0 {
-                                c.src_in -= c.start * o.speed;
-                                c.start = 0.0;
+                            if c.start < lo {
+                                c.src_in += (lo - c.start) * o.speed;
+                                c.start = lo;
                             }
                         }
                         Zone::Right if is_image => c.src_out = (o.src_out + dt).max(o.src_in + 0.2),
@@ -1015,7 +1061,7 @@ impl App {
                     }
                 }
                 // Moving onto another unlocked track of the same kind takes only this clip.
-                if zone == Zone::Body {
+                if zone == Zone::Body && self.picked.len() < 2 {
                     if let (Some(to), Some(from)) = (target, p.track_of(id)) {
                         let ok = to != from && p.tracks[to].kind == p.tracks[from].kind && !p.tracks[to].locked;
                         if ok {

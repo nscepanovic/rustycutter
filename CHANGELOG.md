@@ -7,6 +7,18 @@ All notable changes to this project are listed here. The format follows [Keep a 
 ### Added
 
 - Clip speed presets from 0.5× to 8× and an exact value from 0.1× to 16×; the speed shows on the clip in the timeline.
+- Pick several clips with ⌘ or ⇧ click and move or delete them together; "Move to the playhead" for the selected clips.
+- "Put over the video" adds a video, picture or GIF at the playhead, small in a corner on the track above.
+- GIFs are pictures: they play over and over for as long as the clip lasts and keep their transparency.
+
+### Changed
+
+- Clips on one track no longer cover each other. A clip dropped into the first half of another goes before it, into the second half after it, and the clips behind move back to make room. A longer clip pushes the ones behind it.
+
+### Fixed
+
+- Sound plays on Bluetooth headsets that take a smaller audio buffer, and follows a new output during playback.
+- With videos stacked, the preview no longer flashes the one underneath at the start and at cuts.
 
 ## [0.2.0] - 2026-12-26
 

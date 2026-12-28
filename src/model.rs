@@ -847,6 +847,106 @@ impl Project {
         ids
     }
 
+    /// Clips on one track never cover each other. After `ids` (clips with their
+    /// linked clips) were moved: where the earliest lands inside another clip,
+    /// they go before it (its first half) or after it (its second half), and
+    /// the clips behind move back to make room.
+    pub fn fit_clips(&mut self, ids: &[u64]) {
+        let ids: Vec<u64> = ids.iter().copied().filter(|&i| !self.clip_locked(i)).collect();
+        // The earliest, a picture before its sound.
+        let key = |p: &Self, i: u64| {
+            let video = p.track_of(i).map(|t| p.tracks[t].kind == TrackKind::Video).unwrap_or(false);
+            (p.clip(i).map(|c| c.start).unwrap_or(f64::MAX), !video)
+        };
+        let Some(first) = ids.iter().copied().min_by(|&a, &b| {
+            let (ka, kb) = (key(self, a), key(self, b));
+            ka.0.total_cmp(&kb.0).then(ka.1.cmp(&kb.1))
+        }) else {
+            return;
+        };
+        let (Some(ti), Some(c)) = (self.track_of(first), self.clip(first).cloned()) else { return };
+        let inside = self.tracks[ti]
+            .clips
+            .iter()
+            .find(|x| !ids.contains(&x.id) && x.start <= c.start + 1e-6 && c.start < x.end() - 1e-6);
+        if let Some(x) = inside {
+            let to = if c.start < (x.start + x.end()) / 2.0 { x.start } else { x.end() };
+            let d = to - c.start;
+            for &i in &ids {
+                if let Some(c) = self.clip_mut(i) {
+                    c.start += d;
+                }
+            }
+        }
+        let mut order = ids.clone();
+        order.sort_by(|&a, &b| key(self, a).0.total_cmp(&key(self, b).0));
+        for i in order {
+            self.push_behind(i, 0);
+        }
+    }
+
+    /// Moves the clips that start at or after clip `id` on its track back just
+    /// enough not to be covered, taking their linked clips along.
+    pub fn push_behind(&mut self, id: u64, depth: usize) {
+        let Some(ti) = self.track_of(id) else { return };
+        if depth > 32 || self.tracks[ti].locked {
+            return;
+        }
+        let me = self.clip(id).unwrap().clone();
+        let mut order: Vec<(f64, u64)> =
+            self.tracks[ti].clips.iter().filter(|c| c.id != id && c.start >= me.start - 1e-6).map(|c| (c.start, c.id)).collect();
+        order.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut end = me.end();
+        let mut moved = vec![];
+        for (_, cid) in order {
+            let c = self.clip_mut(cid).unwrap();
+            if c.start < end - 1e-6 {
+                let d = end - c.start;
+                c.start += d;
+                moved.push((cid, d));
+            }
+            end = end.max(c.end());
+        }
+        // Their linked clips follow, all of them first, then make room on their tracks.
+        let mut follow = vec![];
+        for (cid, d) in moved {
+            for l in self.linked(cid) {
+                if l != cid && !self.clip_locked(l) && self.track_of(l) != Some(ti) {
+                    self.clip_mut(l).unwrap().start += d;
+                    follow.push(l);
+                }
+            }
+        }
+        for l in follow {
+            self.push_behind(l, depth + 1);
+        }
+    }
+
+    /// Where a clip on track `ti` may start at the earliest, so it does not
+    /// cover the clip before `id`.
+    pub fn earliest_start(&self, ti: usize, id: u64, start: f64) -> f64 {
+        self.tracks[ti].clips.iter().filter(|c| c.id != id && c.end() <= start + 1e-6).map(|c| c.end()).fold(0.0, f64::max)
+    }
+
+    /// Moves `ids` (with their linked clips) so the earliest starts at `t`,
+    /// then fits them in.
+    pub fn move_clips_to(&mut self, ids: &[u64], t: f64) {
+        let mut all: Vec<u64> = vec![];
+        for &i in ids {
+            for l in self.linked(i) {
+                if !all.contains(&l) && !self.clip_locked(l) {
+                    all.push(l);
+                }
+            }
+        }
+        let Some(s0) = all.iter().filter_map(|&i| self.clip(i)).map(|c| c.start).reduce(f64::min) else { return };
+        let d = t.max(0.0) - s0;
+        for &i in &all {
+            self.clip_mut(i).unwrap().start += d;
+        }
+        self.fit_clips(&all);
+    }
+
     /// Deletes clip `id` with its linked clips, except those on locked tracks.
     pub fn delete_clip(&mut self, id: u64) {
         let ids: Vec<u64> = self.linked(id).into_iter().filter(|&c| !self.clip_locked(c)).collect();

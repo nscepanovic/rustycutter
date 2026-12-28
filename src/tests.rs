@@ -771,6 +771,136 @@ fn clips_play_from_a_tenth_to_sixteen_times_speed_with_sound() {
     }
 }
 
+/// Starts of the clips on track `ti`, in order.
+fn starts(p: &Project, ti: usize) -> Vec<f64> {
+    let mut s: Vec<f64> = p.tracks[ti].clips.iter().map(|c| c.start).collect();
+    s.sort_by(f64::total_cmp);
+    s
+}
+
+#[test]
+fn clips_on_one_track_make_room_instead_of_covering_each_other() {
+    // A 10 s video with sound, cut into 0-4, 4-7, 7-10.
+    let (mut p, a, _) = editing_project();
+    let (v1, a1) = (p.track_of(a).unwrap(), p.track_of(p.linked(a)[1]).unwrap());
+    p.split_linked(a, 4.0);
+    let b = p.tracks[v1].clips.iter().find(|c| (c.start - 4.0).abs() < 1e-9).unwrap().id;
+    p.split_linked(b, 7.0);
+    let c = p.tracks[v1].clips.iter().find(|c| (c.start - 7.0).abs() < 1e-9).unwrap().id;
+    let moved = |p: &mut Project, id: u64, to: f64| {
+        let d = to - p.clip(id).unwrap().start;
+        let ids = p.linked(id);
+        for &i in &ids {
+            p.clip_mut(i).unwrap().start += d;
+        }
+        p.fit_clips(&ids);
+    };
+    // The last part dropped into the first half of the first: it goes first.
+    moved(&mut p, c, 1.0);
+    assert_eq!(starts(&p, v1), vec![0.0, 3.0, 7.0]);
+    assert_eq!(p.clip(c).unwrap().start, 0.0);
+    assert_eq!(starts(&p, a1), starts(&p, v1), "the sound moves with its picture");
+    // Into the second half of a clip: right after it.
+    moved(&mut p, c, 5.5);
+    assert_eq!(p.clip(c).unwrap().start, 7.0);
+    // Dropped where nothing is, it stays there and covers nothing.
+    moved(&mut p, c, 20.0);
+    assert_eq!(p.clip(c).unwrap().start, 20.0);
+    let t = &p.tracks[v1];
+    for x in &t.clips {
+        assert!(t.free(x.start, x.end(), Some(x.id)), "nothing covers {}", x.start);
+    }
+    // Two picked clips go to the playhead together, keeping their spacing.
+    p.move_clips_to(&[b, c], 0.0);
+    assert_eq!(p.clip(b).unwrap().start, 0.0);
+    assert_eq!(p.clip(c).unwrap().start, 10.0);
+    let t = &p.tracks[v1];
+    for x in &t.clips {
+        assert!(t.free(x.start, x.end(), Some(x.id)), "after moving both, nothing covers {}", x.start);
+    }
+    // A longer clip pushes the ones behind it.
+    let first = p.tracks[v1].clips.iter().find(|x| x.start == 0.0).unwrap().id;
+    let end = p.clip(first).unwrap().end();
+    p.clip_mut(first).unwrap().speed = 0.5;
+    p.push_behind(first, 0);
+    let t = &p.tracks[v1];
+    assert!(t.clips.iter().filter(|x| x.id != first).all(|x| x.start >= end * 2.0 - 1e-9));
+}
+
+#[test]
+fn gifs_are_pictures_that_play_over_and_over_on_top_of_a_video() {
+    let dir = std::env::temp_dir().join("rustycutter-test-gif");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (bg, anim, still) = (dir.join("bg.mp4"), dir.join("anim.gif"), dir.join("still.gif"));
+    ff(&["-f", "lavfi", "-i", "color=c=blue:s=320x180:r=30:d=3", &bg.to_string_lossy()]);
+    // Half a second red, half a second green.
+    ff(&[
+        "-f", "lavfi", "-i", "color=c=red:s=64x64:r=10:d=0.5", "-f", "lavfi", "-i", "color=c=lime:s=64x64:r=10:d=0.5",
+        "-filter_complex", "[0][1]concat=n=2:v=1", &anim.to_string_lossy(),
+    ]);
+    ff(&["-f", "lavfi", "-i", "color=c=yellow:s=32x32", "-frames:v", "1", &still.to_string_lossy()]);
+    let mut p = Project::default();
+    for f in [&bg, &anim, &still] {
+        let id = p.new_id();
+        p.media.push(media::probe(f, id).unwrap());
+    }
+    assert_eq!(p.media[1].kind, MediaKind::Image, "a GIF is a picture");
+    assert_eq!(p.media[2].kind, MediaKind::Image);
+    let (bg_id, anim_id, still_id) = (p.media[0].id, p.media[1].id, p.media[2].id);
+    p.place_media(bg_id, 0.0, None).unwrap();
+    let v2 = p.add_track(TrackKind::Video);
+    let g = p.place_media(anim_id, 0.0, Some(v2)).unwrap();
+    {
+        let c = p.clip_mut(g).unwrap();
+        c.src_out = 3.0;
+        c.scale = 0.35;
+        c.x = 0.82;
+        c.y = 0.76;
+    }
+    let (w, h) = p.aspect.size(180);
+    // Center pixel of the GIF in the preview: red, then green, and red again
+    // after it started over.
+    let color = |t: f64| {
+        let fr = crate::player::frame_at(&p, v2, t, w, h).expect("the GIF shows");
+        let i = (((fr.h / 2) * fr.w + fr.w / 2) * 4) as usize;
+        (fr.rgba[i], fr.rgba[i + 1])
+    };
+    let red = |c: (u8, u8)| c.0 > 180 && c.1 < 80;
+    let green = |c: (u8, u8)| c.1 > 180 && c.0 < 80;
+    for (t, want_red) in [(0.2, true), (0.7, false), (1.2, true), (2.7, false)] {
+        let c = color(t);
+        assert!(if want_red { red(c) } else { green(c) }, "preview at {t}: {c:?}");
+    }
+    // Export plays it through, over and over, for its 3 s.
+    let file = dir.join("out.mp4");
+    let state = crate::export::start(p.clone(), 180, file.clone());
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        match &*state.lock().unwrap() {
+            crate::export::ExportState::Running(_) => continue,
+            crate::export::ExportState::Failed(e) => panic!("{e}"),
+            crate::export::ExportState::Done(_) => break,
+        }
+    }
+    assert!((media::probe(&file, 9).unwrap().duration - 3.0).abs() < 0.15);
+    let (ow, oh) = (w as usize, h as usize);
+    let at = |t: f64| {
+        let px = media::decode_frame(&["-ss".into(), format!("{t}"), "-i".into(), file.to_string_lossy().to_string()], "format=rgba", w, h).unwrap();
+        // Center of the GIF: 82% across, 76% down.
+        let i = (((oh as f64 * 0.76) as usize) * ow + (ow as f64 * 0.82) as usize) * 4;
+        (px[i], px[i + 1])
+    };
+    for (t, want_red) in [(0.2, true), (0.7, false), (1.2, true), (2.7, false)] {
+        let c = at(t);
+        assert!(if want_red { red(c) } else { green(c) }, "export at {t}: {c:?}");
+    }
+    // A still GIF lasts as long as it is asked to.
+    let s = p.place_media(still_id, 0.0, Some(v2)).unwrap();
+    p.clip_mut(s).unwrap().src_out = 2.0;
+    let fr = crate::player::frame_at(&p, p.track_of(s).unwrap(), 1.5, w, h).expect("still GIF at 1.5 s");
+    assert!(!fr.rgba.is_empty());
+}
+
 #[test]
 fn top_video_hides_the_one_under_it_from_the_first_frame_and_across_cuts() {
     let dir = std::env::temp_dir().join("rustycutter-test-stack");
